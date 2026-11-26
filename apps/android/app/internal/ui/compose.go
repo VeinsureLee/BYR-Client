@@ -265,7 +265,7 @@ func (a *App) composePage(gtx layout.Context) layout.Dimensions {
 			return a.card(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return a.iconTile(gtx, "edit", 40, colorAccentSoft, colorAccent)
+						return a.iconTile(gtx, "edit", 40, a.palette.Selection, a.palette.Accent)
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -291,7 +291,7 @@ func (a *App) composePage(gtx layout.Context) layout.Dimensions {
 							}),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								l := material.Label(a.theme, unit.Sp(11), detail)
-								l.Color = colorMuted
+								l.Color = a.palette.TextMuted
 								return l.Layout(gtx)
 							}),
 						)
@@ -317,14 +317,14 @@ func (a *App) composePage(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								l := material.Label(a.theme, unit.Sp(11), detail)
-								l.Color = colorMuted
+								l.Color = a.palette.TextMuted
 								return l.Layout(gtx)
 							}),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								l := material.Label(a.theme, unit.Sp(15), title)
 								l.Font.Weight = 700
 								if board == "" {
-									l.Color = colorDanger
+									l.Color = a.palette.Danger
 								}
 								return l.Layout(gtx)
 							}),
@@ -385,7 +385,7 @@ func (a *App) composePage(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return a.card(gtx, func(gtx layout.Context) layout.Dimensions {
 					l := material.Label(a.theme, unit.Sp(11), "附件与图片上传需要 Android 文件选择适配；当前正文中的网络图片仍可正常显示。")
-					l.Color = colorMuted
+					l.Color = a.palette.TextMuted
 					return l.Layout(gtx)
 				})
 			})

@@ -124,7 +124,7 @@ func (a *App) savedAccountRow(gtx layout.Context, account application.SavedAccou
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return a.avatarCircle(gtx, account.Username, 34, colorAccentSoft, colorAccent)
+							return a.avatarCircle(gtx, account.Username, 34, a.palette.Selection, a.palette.Accent)
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -142,7 +142,7 @@ func (a *App) savedAccountRow(gtx layout.Context, account application.SavedAccou
 										status = "当前账号"
 									}
 									l := material.Caption(a.theme, status)
-									l.Color = colorMuted
+									l.Color = a.palette.TextMuted
 									return l.Layout(gtx)
 								}),
 							)

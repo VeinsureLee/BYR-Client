@@ -570,7 +570,6 @@ func TestAndroidParagraphPreservesBlankLine(t *testing.T) {
 func TestAndroidThemePreferenceAppliesDesignPalette(t *testing.T) {
 	a := previewAppWithCore(t)
 	defer a.Close()
-	defer setPalette(false)
 	setThemePreferenceForTest(t, a, 2)
 	a.thread = sampleThread()
 	a.stack = []Route{{Page: PageHome}, {Page: PageThread, Name: "Go", ID: "42", Number: 1}}
@@ -582,8 +581,8 @@ func TestAndroidThemePreferenceAppliesDesignPalette(t *testing.T) {
 	wantSurface := color.NRGBA{R: 0x1A, G: 0x20, B: 0x28, A: 0xFF}
 	wantFg := color.NRGBA{R: 0xED, G: 0xF1, B: 0xF6, A: 0xFF}
 	wantMuted := color.NRGBA{R: 0xBE, G: 0xCA, B: 0xDB, A: 0xFF}
-	if colorBg != wantBg || colorSurface != wantSurface || colorFg != wantFg || colorMuted != wantMuted {
-		t.Fatalf("dark palette = bg:%v surface:%v fg:%v muted:%v", colorBg, colorSurface, colorFg, colorMuted)
+	if a.palette.Background != wantBg || a.palette.Surface != wantSurface || a.palette.Text != wantFg || a.palette.TextMuted != wantMuted {
+		t.Fatalf("dark palette = bg:%v surface:%v fg:%v muted:%v", a.palette.Background, a.palette.Surface, a.palette.Text, a.palette.TextMuted)
 	}
 }
 

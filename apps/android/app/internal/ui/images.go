@@ -290,15 +290,15 @@ func (a *App) avatar(gtx layout.Context, user forum.User, size unit.Dp) layout.D
 	px := gtx.Dp(size)
 	gtx.Constraints = layout.Exact(image.Pt(px, px))
 	if user.FaceURL == "" {
-		return a.avatarCircle(gtx, user.DisplayName(), size, colorAccentSoft, colorAccent)
+		return a.avatarCircle(gtx, user.DisplayName(), size, a.palette.Selection, a.palette.Accent)
 	}
 	entry := a.imageEntry(user.FaceURL)
 	if entry.loading || entry.err != nil || entry.img == nil {
-		return a.avatarCircle(gtx, user.DisplayName(), size, colorAccentSoft, colorAccent)
+		return a.avatarCircle(gtx, user.DisplayName(), size, a.palette.Selection, a.palette.Accent)
 	}
 	img := entry.frameAt(imageNow(gtx))
 	if img == nil {
-		return a.avatarCircle(gtx, user.DisplayName(), size, colorAccentSoft, colorAccent)
+		return a.avatarCircle(gtx, user.DisplayName(), size, a.palette.Selection, a.palette.Accent)
 	}
 	a.markImageVisible(entry)
 	stack := clip.Ellipse(image.Rectangle{Max: image.Pt(px, px)}).Push(gtx.Ops)
@@ -350,7 +350,7 @@ func (a *App) inlineImage(gtx layout.Context, raw string, fullURLs ...string) la
 			message = "[图片加载失败]"
 		}
 		gtx.Constraints = layout.Exact(placeholder)
-		paint.FillShape(gtx.Ops, colorPill, clip.RRect{Rect: image.Rectangle{Max: placeholder}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, a.palette.SurfaceHover, clip.RRect{Rect: image.Rectangle{Max: placeholder}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
 		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return material.Caption(a.theme, message).Layout(gtx)
 		})

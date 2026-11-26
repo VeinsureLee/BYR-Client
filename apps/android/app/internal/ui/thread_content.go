@@ -293,7 +293,7 @@ func (a *App) threadParagraph(gtx layout.Context, pc *postThreadContent, index i
 			l.Font.Style = font.Italic
 		}
 		if style.Quote {
-			l.Color = colorHint
+			l.Color = a.hintColor()
 		}
 		return l.Layout(gtx)
 	}
@@ -327,9 +327,9 @@ func (a *App) richParagraph(gtx layout.Context, runs []contentRun) layout.Dimens
 			f.Style = font.Italic
 		}
 		if run.kind == content.Link {
-			fg = colorAccent
+			fg = a.palette.Accent
 		} else if run.style.Quote {
-			fg = colorHint
+			fg = a.hintColor()
 		}
 		styles = append(styles, richtext.SpanStyle{
 			Font: f, Size: unit.Sp(16), Color: fg, Content: run.text,
@@ -448,7 +448,7 @@ func (a *App) drawInlineLine(gtx layout.Context, runs []inlineLineRun, y, lineHe
 		l := material.Label(a.theme, unit.Sp(16), item.text)
 		l.MaxLines = 1
 		if item.run.kind == content.Link {
-			l.Color = colorAccent
+			l.Color = a.palette.Accent
 		} else {
 			if item.run.style.Bold {
 				l.Font.Weight = font.SemiBold
@@ -457,7 +457,7 @@ func (a *App) drawInlineLine(gtx layout.Context, runs []inlineLineRun, y, lineHe
 				l.Font.Style = font.Italic
 			}
 			if item.run.style.Quote {
-				l.Color = colorHint
+				l.Color = a.hintColor()
 			}
 		}
 		macro := op.Record(gtx.Ops)

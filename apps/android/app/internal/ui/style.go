@@ -18,51 +18,20 @@ import (
 	"github.com/VeinsureLee/BYR-Client/core/forum"
 )
 
-var (
-	colorSurface     = color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}
-	colorBorder      = color.NRGBA{R: 0xDC, G: 0xE3, B: 0xEB, A: 0xFF}
-	colorInputBorder = color.NRGBA{R: 0x75, G: 0x85, B: 0x9A, A: 0xFF}
-	colorMuted       = color.NRGBA{R: 0x46, G: 0x56, B: 0x6A, A: 0xFF}
-	colorFaint       = color.NRGBA{R: 0x56, G: 0x66, B: 0x7A, A: 0xFF}
-	colorAccent      = color.NRGBA{R: 0x25, G: 0x5D, B: 0xA8, A: 0xFF}
-	colorAccentHover = color.NRGBA{R: 0x21, G: 0x54, B: 0x97, A: 0xFF}
-	colorAccentPress = color.NRGBA{R: 0x1D, G: 0x4A, B: 0x86, A: 0xFF}
-	colorAccentText  = color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}
-	colorAccentSoft  = color.NRGBA{R: 0xE5, G: 0xEF, B: 0xFD, A: 0xFF}
-	colorDanger      = color.NRGBA{R: 0xA3, G: 0x2D, B: 0x29, A: 0xFF}
-	colorDangerSoft  = color.NRGBA{R: 0xFC, G: 0xEC, B: 0xEA, A: 0xFF}
-	colorSuccess     = color.NRGBA{R: 0x22, G: 0x64, B: 0x56, A: 0xFF}
-	colorSuccessSoft = color.NRGBA{R: 0xE8, G: 0xF5, B: 0xEE, A: 0xFF}
-	colorWarning     = color.NRGBA{R: 0x85, G: 0x53, B: 0x00, A: 0xFF}
-	colorWarningSoft = color.NRGBA{R: 0xFF, G: 0xF3, B: 0xD8, A: 0xFF}
-	colorBg          = color.NRGBA{R: 0xF4, G: 0xF6, B: 0xF8, A: 0xFF}
-	colorFg          = color.NRGBA{R: 0x18, G: 0x21, B: 0x2D, A: 0xFF}
-	colorPill        = color.NRGBA{R: 0xED, G: 0xF1, B: 0xF5, A: 0xFF}
-)
+// setPalette updates only this App's drawing colors and Material theme.
+func (a *App) setPalette(scheme appearance.Scheme, dark bool) {
+	p := appearance.Resolve(scheme, dark)
+	a.palette = p
+	a.theme.Bg, a.theme.Fg = p.Background, p.Text
+	a.theme.ContrastBg, a.theme.ContrastFg = p.Accent, p.AccentText
+}
 
-// setPalette maps shared semantic tokens into the Android drawing helpers.
-// The palette data itself is UI-independent and each App selects it from prefs.
-func setPalette(dark bool, schemes ...appearance.Scheme) {
-	scheme := appearance.BYRBlue
-	if len(schemes) > 0 {
-		scheme = schemes[0]
+func (a *App) hintColor() color.NRGBA {
+	if !a.themed {
+		// Preserve the initial (pre-preferences) login appearance.
+		return color.NRGBA{R: 0x6C, G: 0x7C, B: 0x93, A: 0xFF}
 	}
-	palette := appearance.Resolve(scheme, dark)
-	colorSurface = palette.Surface
-	colorBorder = palette.Border
-	colorInputBorder = palette.InputBorder
-	colorMuted = palette.TextMuted
-	colorFaint = palette.TextFaint
-	colorAccent = palette.Accent
-	colorAccentHover = palette.AccentHover
-	colorAccentPress = palette.AccentPressed
-	colorAccentText = palette.AccentText
-	colorAccentSoft = palette.Selection
-	colorDanger, colorDangerSoft = palette.Danger, palette.DangerSoft
-	colorSuccess, colorSuccessSoft = palette.Success, palette.SuccessSoft
-	colorWarning, colorWarningSoft = palette.Warning, palette.WarningSoft
-	colorBg, colorFg = palette.Background, palette.Text
-	colorPill = palette.SurfaceHover
+	return a.palette.TextFaint
 }
 
 func (a *App) iconTarget(gtx layout.Context, name string) layout.Dimensions {
@@ -102,7 +71,7 @@ func (a *App) iconButtonLabel(gtx layout.Context, key, name, label string) (layo
 		return layout.Stack{}.Layout(gtx,
 			layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 				size := gtx.Dp(unit.Dp(iconButtonSizeDp))
-				bg := colorPill
+				bg := a.palette.SurfaceHover
 				if active {
 					bg = pressedSurface(bg)
 				}
@@ -147,7 +116,7 @@ func (a *App) menuButton(gtx layout.Context, key, label, icon string) (layout.Di
 		semantic.LabelOp(label).Add(gtx.Ops)
 		return layout.Stack{}.Layout(gtx,
 			layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-				bg := colorPill
+				bg := a.palette.SurfaceHover
 				if btn.Pressed() {
 					bg = pressedSurface(bg)
 				}
@@ -158,12 +127,12 @@ func (a *App) menuButton(gtx layout.Context, key, label, icon string) (layout.Di
 				return layout.Inset{Top: unit.Dp(14), Bottom: unit.Dp(14), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return a.drawIcon(gtx, icon, 20, colorMuted)
+							return a.drawIcon(gtx, icon, 20, a.palette.TextMuted)
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 							l := material.Label(a.theme, unit.Sp(15), label)
-							l.Color = colorFg
+							l.Color = a.palette.Text
 							l.MaxLines = 1
 							return l.Layout(gtx)
 						}),
@@ -221,7 +190,7 @@ func (a *App) pill(gtx layout.Context, key, label, icon string, selected, negati
 					if icon == "" {
 						return layout.Dimensions{}
 					}
-					return a.drawIcon(gtx, icon, 16, pillColor(selected, negative))
+					return a.drawIcon(gtx, icon, 16, a.pillColor(selected, negative))
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					if icon == "" {
@@ -231,18 +200,18 @@ func (a *App) pill(gtx layout.Context, key, label, icon string, selected, negati
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					l := material.Label(a.theme, unit.Sp(13), label)
-					l.Color = pillColor(selected, negative)
+					l.Color = a.pillColor(selected, negative)
 					return l.Layout(gtx)
 				}),
 			)
 		})
 		call := m.Stop()
 		size := inner.Size
-		bg := colorPill
+		bg := a.palette.SurfaceHover
 		if selected {
-			bg = colorAccentSoft
+			bg = a.palette.Selection
 			if negative {
-				bg = colorDangerSoft
+				bg = a.palette.DangerSoft
 			}
 		}
 		paint.FillShape(gtx.Ops, bg, clip.RRect{Rect: image.Rectangle{Max: size}, NE: 16, NW: 16, SE: 16, SW: 16}.Op(gtx.Ops))
@@ -265,12 +234,12 @@ func (a *App) compactIconAction(gtx layout.Context, key, description, icon, sele
 	if selected && selectedIcon != "" {
 		iconName = selectedIcon
 	}
-	fg := pillColor(selected, negative)
-	bg := colorPill
+	fg := a.pillColor(selected, negative)
+	bg := a.palette.SurfaceHover
 	if selected {
-		bg = colorAccentSoft
+		bg = a.palette.Selection
 		if negative {
-			bg = colorDangerSoft
+			bg = a.palette.DangerSoft
 		}
 	}
 	pulse := a.actionPulseActive(key, time.Now())
@@ -326,21 +295,21 @@ func pressedSurface(bg color.NRGBA) color.NRGBA {
 	}
 }
 
-func pillColor(selected, negative bool) color.NRGBA {
+func (a *App) pillColor(selected, negative bool) color.NRGBA {
 	if selected {
 		if negative {
-			return colorDanger
+			return a.palette.Danger
 		}
-		return colorAccent
+		return a.palette.Accent
 	}
-	return colorMuted
+	return a.palette.TextMuted
 }
 
-func moduleTabColors(selected bool) (color.NRGBA, color.NRGBA) {
+func (a *App) moduleTabColors(selected bool) (color.NRGBA, color.NRGBA) {
 	if selected {
-		return colorAccentSoft, colorAccent
+		return a.palette.Selection, a.palette.Accent
 	}
-	return colorPill, colorMuted
+	return a.palette.SurfaceHover, a.palette.TextMuted
 }
 
 func (a *App) filledPill(gtx layout.Context, key, label, icon string) (layout.Dimensions, bool) {
@@ -418,11 +387,11 @@ func (a *App) secondaryButton(gtx layout.Context, key, label string) (layout.Dim
 	size := image.Pt(gtx.Constraints.Max.X, gtx.Dp(unit.Dp(48)))
 	dims := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Exact(size)
-		paint.FillShape(gtx.Ops, colorBorder, clip.RRect{Rect: image.Rectangle{Max: size}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
-		paint.FillShape(gtx.Ops, colorSurface, clip.RRect{Rect: image.Rect(1, 1, size.X-1, size.Y-1), NE: 11, NW: 11, SE: 11, SW: 11}.Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, a.palette.Border, clip.RRect{Rect: image.Rectangle{Max: size}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, a.palette.Surface, clip.RRect{Rect: image.Rect(1, 1, size.X-1, size.Y-1), NE: 11, NW: 11, SE: 11, SW: 11}.Op(gtx.Ops))
 		labelMacro := op.Record(gtx.Ops)
 		l := material.Label(a.theme, unit.Sp(15), label)
-		l.Color = colorAccent
+		l.Color = a.palette.Accent
 		l.Alignment = text.Middle
 		labelDims := l.Layout(gtx)
 		labelCall := labelMacro.Stop()
@@ -439,9 +408,9 @@ func (a *App) tile(gtx layout.Context, selected bool, content layout.Widget) lay
 	inner := layout.Inset{Top: unit.Dp(13), Bottom: unit.Dp(13), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, content)
 	call := m.Stop()
 	size := inner.Size
-	bg, border := colorSurface, colorBorder
+	bg, border := a.palette.Surface, a.palette.Border
 	if selected {
-		bg, border = colorAccentSoft, colorAccentSoft
+		bg, border = a.palette.Selection, a.palette.Selection
 	}
 	paint.FillShape(gtx.Ops, border, clip.RRect{Rect: image.Rectangle{Max: size}, NE: 13, NW: 13, SE: 13, SW: 13}.Op(gtx.Ops))
 	paint.FillShape(gtx.Ops, bg, clip.RRect{Rect: image.Rect(1, 1, size.X-1, size.Y-1), NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
@@ -499,7 +468,7 @@ func (a *App) articleTile(gtx layout.Context, key string, v forum.Article, fallb
 												if !bool(v.IsTop) {
 													return layout.Dimensions{}
 												}
-												return a.badgeChip(gtx, "置顶", colorWarningSoft, colorWarning)
+												return a.badgeChip(gtx, "置顶", a.palette.WarningSoft, a.palette.Warning)
 											}),
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 												l := material.Label(a.theme, unit.Sp(15), title)
@@ -511,7 +480,7 @@ func (a *App) articleTile(gtx layout.Context, key string, v forum.Article, fallb
 										)
 									}),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return a.drawIcon(gtx, "next", 16, colorMuted)
+										return a.drawIcon(gtx, "next", 16, a.palette.TextMuted)
 									}),
 								)
 							})
@@ -525,7 +494,7 @@ func (a *App) articleTile(gtx layout.Context, key string, v forum.Article, fallb
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									name := func(gtx layout.Context) layout.Dimensions {
 										l := material.Label(a.theme, unit.Sp(11), author)
-										l.Color = colorMuted
+										l.Color = a.palette.TextMuted
 										l.MaxLines = 1
 										return l.Layout(gtx)
 									}
@@ -545,7 +514,7 @@ func (a *App) articleTile(gtx layout.Context, key string, v forum.Article, fallb
 										return layout.Dimensions{}
 									}
 									l := material.Label(a.theme, unit.Sp(11), " · "+meta)
-									l.Color = colorMuted
+									l.Color = a.palette.TextMuted
 									l.MaxLines = 1
 									return l.Layout(gtx)
 								}),
@@ -571,7 +540,7 @@ func (a *App) sectionTitle(gtx layout.Context, title, detail string) layout.Dime
 					return layout.Dimensions{}
 				}
 				l := material.Label(a.theme, unit.Sp(11), detail)
-				l.Color = colorMuted
+				l.Color = a.palette.TextMuted
 				return l.Layout(gtx)
 			}),
 		)

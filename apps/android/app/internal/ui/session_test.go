@@ -217,11 +217,6 @@ func TestLogoutThenLoginAgainRenders(t *testing.T) {
 	assertFrameRenders(t, a)
 
 	setThemePreferenceForTest(t, a, 2)
-	defer func() {
-		setPalette(false)
-		a.dark, a.themed = false, false
-		a.theme.Bg, a.theme.Fg = colorBg, colorFg
-	}()
 
 	a.logout()
 	waitForIdle(t, a)

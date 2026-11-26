@@ -318,7 +318,7 @@ func (a *App) contactsBody(gtx layout.Context) layout.Dimensions {
 										preview = "暂无消息预览"
 									}
 									l := material.Label(a.theme, unit.Sp(11), preview)
-									l.Color = colorMuted
+									l.Color = a.palette.TextMuted
 									l.MaxLines = 1
 									l.Truncator = "…"
 									return l.Layout(gtx)
@@ -326,7 +326,7 @@ func (a *App) contactsBody(gtx layout.Context) layout.Dimensions {
 							)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return a.drawIcon(gtx, "next", 16, colorMuted)
+							return a.drawIcon(gtx, "next", 16, a.palette.TextMuted)
 						}),
 					)
 				})
@@ -365,7 +365,7 @@ func (a *App) mailboxBody(gtx layout.Context) layout.Dimensions {
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							l := material.Label(a.theme, unit.Sp(11),
 								m.Author.DisplayName()+" · "+formatTime(m.PostTime))
-							l.Color = colorMuted
+							l.Color = a.palette.TextMuted
 							return l.Layout(gtx)
 						}),
 					)
@@ -424,7 +424,7 @@ func (a *App) refersBody(gtx layout.Context) layout.Dimensions {
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							l := material.Label(a.theme, unit.Sp(11), refer.Board+" · "+refer.Author.DisplayName())
-							l.Color = colorMuted
+							l.Color = a.palette.TextMuted
 							return l.Layout(gtx)
 						}),
 					)
@@ -501,7 +501,7 @@ func (a *App) chatPage(gtx layout.Context) layout.Dimensions {
 								}),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									l := material.Label(a.theme, unit.Sp(11), fmt.Sprintf("%d 条消息", len(a.chat)))
-									l.Color = colorMuted
+									l.Color = a.palette.TextMuted
 									return l.Layout(gtx)
 								}),
 							)
@@ -574,10 +574,10 @@ func (a *App) messageBody(gtx layout.Context, key string, message forum.Mail) la
 func (a *App) chatBubble(gtx layout.Context, name string, message application.ChatMessage) layout.Dimensions {
 
 	who := name
-	bg := colorSurface
+	bg := a.palette.Surface
 	if message.Mine {
 		who = "我"
-		bg = colorAccentSoft
+		bg = a.palette.Selection
 	}
 	return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
@@ -592,7 +592,7 @@ func (a *App) chatBubble(gtx layout.Context, name string, message application.Ch
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							l := material.Label(a.theme, unit.Sp(11), who+" · "+formatTime(message.Mail.PostTime))
-							l.Color = colorAccent
+							l.Color = a.palette.Accent
 							l.Font.Weight = 600
 							return l.Layout(gtx)
 						}),
@@ -643,7 +643,7 @@ func (a *App) mailPage(gtx layout.Context) layout.Dimensions {
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						l := material.Label(a.theme, unit.Sp(11),
 							m.Author.DisplayName()+" · "+formatTime(m.PostTime))
-						l.Color = colorMuted
+						l.Color = a.palette.TextMuted
 						return l.Layout(gtx)
 					}),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
@@ -738,7 +738,7 @@ func (a *App) mailComposePage(gtx layout.Context) layout.Dimensions {
 							hint = "回复信件"
 						}
 						l := material.Label(a.theme, unit.Sp(11), hint)
-						l.Color = colorMuted
+						l.Color = a.palette.TextMuted
 						return l.Layout(gtx)
 					}),
 				)

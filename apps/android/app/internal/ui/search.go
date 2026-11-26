@@ -341,12 +341,12 @@ func (a *App) searchIncompleteNotice(gtx layout.Context) layout.Dimensions {
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							l := material.Label(a.theme, unit.Sp(14), "结果可能不完整")
 							l.Font.Weight = 600
-							l.Color = colorWarning
+							l.Color = a.palette.Warning
 							return l.Layout(gtx)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							l := material.Caption(a.theme, fmt.Sprintf("有 %d 个版面加载失败，未显示其内容。", max(1, a.searchFailedBoards)))
-							l.Color = colorMuted
+							l.Color = a.palette.TextMuted
 							return l.Layout(gtx)
 						}),
 					)
@@ -370,7 +370,7 @@ func (a *App) incompleteSearchEmpty(gtx layout.Context) layout.Dimensions {
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
 					return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return a.drawIcon(gtx, "alert", 32, colorWarning)
+						return a.drawIcon(gtx, "alert", 32, a.palette.Warning)
 					})
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
@@ -387,7 +387,7 @@ func (a *App) incompleteSearchEmpty(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
 					l := material.Body2(a.theme, fmt.Sprintf("有 %d 个版面加载失败，暂未取得结果。可以重试同一关键词。", max(1, a.searchFailedBoards)))
 					l.Alignment = text.Middle
-					l.Color = colorMuted
+					l.Color = a.palette.TextMuted
 					l.MaxLines = 3
 					return l.Layout(gtx)
 				}),
@@ -423,7 +423,7 @@ func (a *App) searchResultsList(gtx layout.Context, route Route) layout.Dimensio
 						if a.searchPagination.TotalItems == 0 {
 							return layout.Dimensions{}
 						}
-						return a.badgeChip(gtx, fmt.Sprintf("%d 条", a.searchPagination.TotalItems), colorAccentSoft, colorAccent)
+						return a.badgeChip(gtx, fmt.Sprintf("%d 条", a.searchPagination.TotalItems), a.palette.Selection, a.palette.Accent)
 					}),
 				)
 			})

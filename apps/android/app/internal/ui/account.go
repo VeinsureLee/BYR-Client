@@ -70,7 +70,7 @@ func (a *App) profileRow(gtx layout.Context, label, value string) layout.Dimensi
 				gtx.Constraints.Min.X = width
 				gtx.Constraints.Max.X = width
 				l := material.Caption(a.theme, label)
-				l.Color = colorMuted
+				l.Color = a.palette.TextMuted
 				return l.Layout(gtx)
 			}),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
@@ -122,7 +122,7 @@ func (a *App) profileDetails(gtx layout.Context, u forum.User) layout.Dimensions
 	}
 	if !visible {
 		l := material.Label(a.theme, unit.Sp(12), "这个用户还没有填写更多资料。")
-		l.Color = colorMuted
+		l.Color = a.palette.TextMuted
 		return l.Layout(gtx)
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
@@ -253,23 +253,23 @@ func (a *App) userPage(gtx layout.Context) layout.Dimensions {
 											meta = append(meta, "ID "+string(u.ID))
 										}
 										l := material.Label(a.theme, unit.Sp(11), strings.Join(meta, " · "))
-										l.Color = colorMuted
+										l.Color = a.palette.TextMuted
 										return l.Layout(gtx)
 									}),
 									layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 										return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												return a.badgeChip(gtx, fmt.Sprintf("发帖 %d", u.PostCount), colorAccentSoft, colorAccent)
+												return a.badgeChip(gtx, fmt.Sprintf("发帖 %d", u.PostCount), a.palette.Selection, a.palette.Accent)
 											}),
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												return a.badgeChip(gtx, fmt.Sprintf("积分 %d", u.Score), colorWarningSoft, colorWarning)
+												return a.badgeChip(gtx, fmt.Sprintf("积分 %d", u.Score), a.palette.WarningSoft, a.palette.Warning)
 											}),
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 												if u.Level == "" {
 													return layout.Dimensions{}
 												}
-												return a.badgeChip(gtx, "等级 "+string(u.Level), colorAccentSoft, colorAccent)
+												return a.badgeChip(gtx, "等级 "+string(u.Level), a.palette.Selection, a.palette.Accent)
 											}),
 										)
 									}),
@@ -338,7 +338,7 @@ func (a *App) historyPage(gtx layout.Context) layout.Dimensions {
 							}),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								l := material.Label(a.theme, unit.Sp(11), fmt.Sprintf("保留最近 %d 条阅读记录", len(entries)))
-								l.Color = colorMuted
+								l.Color = a.palette.TextMuted
 								return l.Layout(gtx)
 							}),
 						)
@@ -373,7 +373,7 @@ func (a *App) historyPage(gtx layout.Context) layout.Dimensions {
 								}),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									l := material.Label(a.theme, unit.Sp(11), e.Board)
-									l.Color = colorMuted
+									l.Color = a.palette.TextMuted
 									return l.Layout(gtx)
 								}),
 							)
@@ -449,7 +449,7 @@ func (a *App) blacklistPage(gtx layout.Context) layout.Dimensions {
 									}),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 										l := material.Label(a.theme, unit.Sp(11), string(u.ID))
-										l.Color = colorMuted
+										l.Color = a.palette.TextMuted
 										return l.Layout(gtx)
 									}),
 								)
@@ -489,7 +489,7 @@ func (a *App) settingsPage(gtx layout.Context) layout.Dimensions {
 					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						l := material.Label(a.theme, unit.Sp(11), "显示模式")
-						l.Color = colorMuted
+						l.Color = a.palette.TextMuted
 						return l.Layout(gtx)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -517,7 +517,7 @@ func (a *App) settingsPage(gtx layout.Context) layout.Dimensions {
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						l := material.Label(a.theme, unit.Sp(11), "配色")
-						l.Color = colorMuted
+						l.Color = a.palette.TextMuted
 						return l.Layout(gtx)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -539,7 +539,7 @@ func (a *App) settingsPage(gtx layout.Context) layout.Dimensions {
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						l := material.Label(a.theme, unit.Sp(11), "字号")
-						l.Color = colorMuted
+						l.Color = a.palette.TextMuted
 						return l.Layout(gtx)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -563,7 +563,7 @@ func (a *App) settingsPage(gtx layout.Context) layout.Dimensions {
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						l := material.Label(a.theme, unit.Sp(11), "字号会在确认后立即应用。")
-						l.Color = colorMuted
+						l.Color = a.palette.TextMuted
 						return l.Layout(gtx)
 					}),
 				)
@@ -588,7 +588,7 @@ func (a *App) settingsPage(gtx layout.Context) layout.Dimensions {
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							l := material.Label(a.theme, unit.Sp(11), "切换后会在下一次请求生效。")
-							l.Color = colorMuted
+							l.Color = a.palette.TextMuted
 							return l.Layout(gtx)
 						}),
 					)
@@ -606,7 +606,7 @@ func (a *App) settingsPage(gtx layout.Context) layout.Dimensions {
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						l := material.Label(a.theme, unit.Sp(11), "BYR Client Android · "+a.version+" · 共享 Go 核心")
-						l.Color = colorMuted
+						l.Color = a.palette.TextMuted
 						return l.Layout(gtx)
 					}),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
@@ -665,7 +665,7 @@ func (a *App) storageSettings(gtx layout.Context) layout.Dimensions {
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					l := material.Body2(a.theme, "清除可重新获取的图片和动画缓存；不会删除已保存图片、草稿、账号或偏好。")
-					l.Color = colorMuted
+					l.Color = a.palette.TextMuted
 					return l.Layout(gtx)
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
@@ -724,15 +724,15 @@ func (a *App) votePage(gtx layout.Context) layout.Dimensions {
 							}),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								if bool(v.IsEnd) {
-									return a.badgeChip(gtx, "已结束", colorDangerSoft, colorDanger)
+									return a.badgeChip(gtx, "已结束", a.palette.DangerSoft, a.palette.Danger)
 								}
-								return a.badgeChip(gtx, "进行中", colorAccentSoft, colorAccent)
+								return a.badgeChip(gtx, "进行中", a.palette.Selection, a.palette.Accent)
 							}),
 						)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						l := material.Label(a.theme, unit.Sp(11), fmt.Sprintf("截止 %s · %d 人参与", string(v.End), v.UserCount))
-						l.Color = colorMuted
+						l.Color = a.palette.TextMuted
 						return l.Layout(gtx)
 					}),
 				)
@@ -813,17 +813,17 @@ func (a *App) betPage(gtx layout.Context) layout.Dimensions {
 							return layout.Dimensions{}
 						}
 						l := material.Label(a.theme, unit.Sp(12), v.Description)
-						l.Color = colorMuted
+						l.Color = a.palette.TextMuted
 						return l.Layout(gtx)
 					}),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return a.badgeChip(gtx, "截止 "+string(v.End), colorWarningSoft, colorWarning)
+								return a.badgeChip(gtx, "截止 "+string(v.End), a.palette.WarningSoft, a.palette.Warning)
 							}),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return a.badgeChip(gtx, fmt.Sprintf("可用积分 %d", v.Score), colorAccentSoft, colorAccent)
+								return a.badgeChip(gtx, fmt.Sprintf("可用积分 %d", v.Score), a.palette.Selection, a.palette.Accent)
 							}),
 						)
 					}),

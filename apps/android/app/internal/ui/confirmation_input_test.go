@@ -131,7 +131,7 @@ func TestConfirmationAcceptButtonReceivesTouchThroughTheBlocker(t *testing.T) {
 	for y := 0; y < 820; y++ {
 		for x := 0; x < 420; x++ {
 			r, g, b, _ := img.At(x, y).RGBA()
-			if uint8(r>>8) == colorAccent.R && uint8(g>>8) == colorAccent.G && uint8(b>>8) == colorAccent.B {
+			if uint8(r>>8) == a.palette.Accent.R && uint8(g>>8) == a.palette.Accent.G && uint8(b>>8) == a.palette.Accent.B {
 				if x < minX {
 					minX = x
 				}

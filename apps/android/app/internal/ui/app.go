@@ -78,6 +78,7 @@ type App struct {
 	window  invalidator
 	version string
 	theme   *material.Theme
+	palette appearance.Palette
 	icons   map[string]*widget.Icon
 
 	updates chan func()
@@ -238,10 +239,6 @@ func New(window invalidator) (*App, error) {
 	theme.Shaper = text.NewShaper(text.WithCollection(faces), text.NoSystemFonts())
 	theme.Face = faces[0].Font.Typeface
 	theme.TextSize = 15
-	theme.Bg = colorBg
-	theme.Fg = colorFg
-	theme.ContrastBg = colorAccent
-	theme.ContrastFg = color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{
 		window: window, version: "dev", theme: theme, ctx: ctx, close: cancel,
@@ -260,6 +257,7 @@ func New(window invalidator) (*App, error) {
 		moduleTabList:  widget.List{List: layout.List{Axis: layout.Horizontal}},
 		threadMenuList: widget.List{List: layout.List{Axis: layout.Vertical}},
 	}
+	a.setPalette(appearance.BYRBlue, false)
 	a.searchEdit.SingleLine = true
 	// Search submits only through its visible button. Gio's Submit flag treats
 	// a newline inside an EditEvent as an IME action and truncates the suffix.
@@ -309,8 +307,6 @@ func New(window invalidator) (*App, error) {
 	}
 	return a, nil
 }
-
-var colorHint = color.NRGBA{R: 0x6C, G: 0x7C, B: 0x93, A: 0xFF}
 
 // layoutWithFrameInsets mirrors the production frame contract for deterministic
 // tests. The Android entry point still owns the real op list and calls
@@ -901,14 +897,9 @@ func (a *App) applyTheme() {
 			a.themed = true
 			a.dark = dark
 			a.colorScheme = schemeID
-			setPalette(dark, scheme)
-			colorHint = colorFaint
-			a.theme.Bg = colorBg
-			a.theme.Fg = colorFg
-			a.theme.ContrastBg = colorAccent
-			a.theme.ContrastFg = colorAccentText
+			a.setPalette(scheme, dark)
 			if setter, ok := a.window.(systemBarColorSetter); ok {
-				setter.SetSystemBarColor(colorBg)
+				setter.SetSystemBarColor(a.palette.Background)
 			}
 		}
 	}
@@ -1046,7 +1037,7 @@ func (a *App) Layout(gtx layout.Context) (dims layout.Dimensions) {
 			layout.Rigid(a.navigationRail),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				size := image.Pt(gtx.Dp(unit.Dp(1)), gtx.Constraints.Max.Y)
-				paint.FillShape(gtx.Ops, colorBorder, clip.Rect(image.Rectangle{Max: size}).Op())
+				paint.FillShape(gtx.Ops, a.palette.Border, clip.Rect(image.Rectangle{Max: size}).Op())
 				return layout.Dimensions{Size: size}
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -1103,7 +1094,7 @@ func (a *App) requestErrorPage(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
 					l := material.H6(a.theme, "内容加载失败")
 					l.Alignment = text.Middle
-					l.Color = colorDanger
+					l.Color = a.palette.Danger
 					return l.Layout(gtx)
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
@@ -1111,7 +1102,7 @@ func (a *App) requestErrorPage(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
 					l := material.Body2(a.theme, a.message)
 					l.Alignment = text.Middle
-					l.Color = colorMuted
+					l.Color = a.palette.TextMuted
 					l.MaxLines = 4
 					return l.Layout(gtx)
 				}),
@@ -1194,7 +1185,7 @@ func (a *App) skeleton(gtx layout.Context) layout.Dimensions {
 		w := gtx.Constraints.Max.X
 		h := gtx.Dp(unit.Dp(72))
 		size := image.Pt(w, h)
-		paint.FillShape(gtx.Ops, colorSurface,
+		paint.FillShape(gtx.Ops, a.palette.Surface,
 			clip.RRect{Rect: image.Rectangle{Max: size}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
 		bar := func(top int, fraction float64) {
 			width := int(float64(w-32) * fraction)
@@ -1202,7 +1193,7 @@ func (a *App) skeleton(gtx layout.Context) layout.Dimensions {
 				width = 24
 			}
 			off := op.Offset(image.Pt(16, top)).Push(gtx.Ops)
-			paint.FillShape(gtx.Ops, colorBorder,
+			paint.FillShape(gtx.Ops, a.palette.Border,
 				clip.RRect{Rect: image.Rectangle{Max: image.Pt(width, 12)}, NE: 6, NW: 6, SE: 6, SW: 6}.Op(gtx.Ops))
 			off.Pop()
 		}
@@ -1280,7 +1271,7 @@ func (a *App) recoveryPage(gtx layout.Context) layout.Dimensions {
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					l := material.Body2(a.theme, a.renderPanic)
-					l.Color = colorMuted
+					l.Color = a.palette.TextMuted
 					l.MaxLines = 4
 					return l.Layout(gtx)
 				}),
@@ -1304,8 +1295,8 @@ func (a *App) topBar(gtx layout.Context) layout.Dimensions {
 	return layout.Stack{}.Layout(gtx,
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 			size := image.Pt(gtx.Constraints.Max.X, height)
-			paint.FillShape(gtx.Ops, colorSurface, clip.Rect(image.Rectangle{Max: size}).Op())
-			paint.FillShape(gtx.Ops, colorBorder, clip.Rect(image.Rect(0, height-1, size.X, height)).Op())
+			paint.FillShape(gtx.Ops, a.palette.Surface, clip.Rect(image.Rectangle{Max: size}).Op())
+			paint.FillShape(gtx.Ops, a.palette.Border, clip.Rect(image.Rect(0, height-1, size.X, height)).Op())
 			return layout.Dimensions{Size: size}
 		}),
 		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
@@ -1526,11 +1517,11 @@ func (a *App) refreshCurrent() {
 }
 
 func (a *App) statusBar(gtx layout.Context) layout.Dimensions {
-	bg := colorAccentSoft
+	bg := a.palette.Selection
 	fg := a.theme.ContrastBg
 	if a.failed {
-		bg = colorDangerSoft
-		fg = colorDanger
+		bg = a.palette.DangerSoft
+		fg = a.palette.Danger
 	}
 	return layout.Stack{}.Layout(gtx,
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
@@ -1626,14 +1617,14 @@ func (a *App) navigationRail(gtx layout.Context) layout.Dimensions {
 		}
 	}
 	gtx.Constraints = layout.Exact(image.Pt(width, gtx.Constraints.Max.Y))
-	paint.FillShape(gtx.Ops, colorSurface, clip.Rect(image.Rectangle{Max: image.Pt(width, gtx.Constraints.Max.Y)}).Op())
+	paint.FillShape(gtx.Ops, a.palette.Surface, clip.Rect(image.Rectangle{Max: image.Pt(width, gtx.Constraints.Max.Y)}).Op())
 	return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(4), Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					l := material.Label(a.theme, unit.Sp(13), "BYR")
 					l.Font.Weight = font.SemiBold
-					l.Color = colorAccent
+					l.Color = a.palette.Accent
 					return l.Layout(gtx)
 				})
 			}),
@@ -1649,9 +1640,9 @@ func (a *App) navigationRail(gtx layout.Context) layout.Dimensions {
 						dims := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 							m := op.Record(gtx.Ops)
 							inner := layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10), Left: unit.Dp(4), Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								fg := colorMuted
+								fg := a.palette.TextMuted
 								if active {
-									fg = colorAccent
+									fg = a.palette.Accent
 								}
 								return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1669,7 +1660,7 @@ func (a *App) navigationRail(gtx layout.Context) layout.Dimensions {
 							})
 							call := m.Stop()
 							if active {
-								paint.FillShape(gtx.Ops, colorAccentSoft, clip.RRect{Rect: image.Rectangle{Max: inner.Size}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
+								paint.FillShape(gtx.Ops, a.palette.Selection, clip.RRect{Rect: image.Rectangle{Max: inner.Size}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
 							}
 							call.Add(gtx.Ops)
 							return inner
@@ -1696,8 +1687,8 @@ func (a *App) bottomNav(gtx layout.Context) layout.Dimensions {
 	return layout.Stack{}.Layout(gtx,
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 			size := image.Pt(gtx.Constraints.Max.X, height)
-			paint.FillShape(gtx.Ops, colorSurface, clip.Rect(image.Rectangle{Max: size}).Op())
-			paint.FillShape(gtx.Ops, colorBorder, clip.Rect(image.Rect(0, 0, size.X, 1)).Op())
+			paint.FillShape(gtx.Ops, a.palette.Surface, clip.Rect(image.Rectangle{Max: size}).Op())
+			paint.FillShape(gtx.Ops, a.palette.Border, clip.Rect(image.Rect(0, 0, size.X, 1)).Op())
 			return layout.Dimensions{Size: size}
 		}),
 		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
@@ -1718,7 +1709,7 @@ func (a *App) bottomNav(gtx layout.Context) layout.Dimensions {
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 										return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 											l := material.Label(a.theme, unit.Sp(10), tab.label)
-											l.Color = colorAccent
+											l.Color = a.palette.Accent
 											l.Font.Weight = 600
 											return l.Layout(gtx)
 										})
@@ -1730,9 +1721,9 @@ func (a *App) bottomNav(gtx layout.Context) layout.Dimensions {
 						return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(6), Left: unit.Dp(3), Right: unit.Dp(3)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 							m := op.Record(gtx.Ops)
 							inner := layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								fg := colorMuted
+								fg := a.palette.TextMuted
 								if active {
-									fg = colorAccent
+									fg = a.palette.Accent
 								}
 								return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1752,7 +1743,7 @@ func (a *App) bottomNav(gtx layout.Context) layout.Dimensions {
 							})
 							call := m.Stop()
 							if active {
-								paint.FillShape(gtx.Ops, colorAccentSoft, clip.RRect{Rect: image.Rectangle{Max: inner.Size}, NE: 14, NW: 14, SE: 14, SW: 14}.Op(gtx.Ops))
+								paint.FillShape(gtx.Ops, a.palette.Selection, clip.RRect{Rect: image.Rectangle{Max: inner.Size}, NE: 14, NW: 14, SE: 14, SW: 14}.Op(gtx.Ops))
 							}
 							call.Add(gtx.Ops)
 							return inner
@@ -1781,7 +1772,7 @@ func (a *App) composeNavCircle(gtx layout.Context) layout.Dimensions {
 		return a.drawIcon(gtx, "plus", 22, a.theme.ContrastFg)
 	})
 	call := m.Stop()
-	paint.FillShape(gtx.Ops, colorAccent, clip.Ellipse(image.Rectangle{Max: image.Pt(size, size)}).Op(gtx.Ops))
+	paint.FillShape(gtx.Ops, a.palette.Accent, clip.Ellipse(image.Rectangle{Max: image.Pt(size, size)}).Op(gtx.Ops))
 	call.Add(gtx.Ops)
 	return layout.Dimensions{Size: image.Pt(size, size)}
 }
@@ -1923,7 +1914,7 @@ func (a *App) card(gtx layout.Context, content layout.Widget) layout.Dimensions 
 	m := op.Record(gtx.Ops)
 	inner := layout.UniformInset(unit.Dp(14)).Layout(gtx, content)
 	call := m.Stop()
-	paint.FillShape(gtx.Ops, colorSurface,
+	paint.FillShape(gtx.Ops, a.palette.Surface,
 		clip.RRect{Rect: image.Rectangle{Max: inner.Size}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
 	call.Add(gtx.Ops)
 	return inner
@@ -1943,12 +1934,12 @@ func (a *App) inputBox(gtx layout.Context, editor *widget.Editor, hint string) l
 	if min := gtx.Dp(unit.Dp(48)); size.Y < min {
 		size.Y = min
 	}
-	borderColor := colorInputBorder
+	borderColor := a.palette.InputBorder
 	if gtx.Focused(editor) {
 		borderColor = a.theme.ContrastBg
 	}
 	paint.FillShape(gtx.Ops, borderColor, clip.RRect{Rect: image.Rectangle{Max: size}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
-	paint.FillShape(gtx.Ops, colorSurface,
+	paint.FillShape(gtx.Ops, a.palette.Surface,
 		clip.RRect{Rect: image.Rect(1, 1, size.X-1, size.Y-1), NE: 11, NW: 11, SE: 11, SW: 11}.Op(gtx.Ops))
 	call.Add(gtx.Ops)
 	return layout.Dimensions{Size: size}
@@ -1983,10 +1974,10 @@ func (a *App) primaryButtonState(gtx layout.Context, key, label string, enabled 
 	bg := a.theme.ContrastBg
 	fg := a.theme.ContrastFg
 	if !enabled {
-		bg = colorBorder
-		fg = colorMuted
+		bg = a.palette.Border
+		fg = a.palette.TextMuted
 	} else if btn.Pressed() {
-		bg = colorAccentPress
+		bg = a.palette.AccentPressed
 	}
 	dims := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Exact(size)

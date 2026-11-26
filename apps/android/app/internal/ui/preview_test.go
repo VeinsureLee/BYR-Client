@@ -334,8 +334,6 @@ func TestPreviewScreens(t *testing.T) {
 	darkHome.sectionTab = "all"
 	darkHome.stack = []Route{{Page: PageHome}}
 	capture("home-dark", darkHome)
-	setPalette(false)
-	colorHint = colorFaint
 
 	top := previewApp(t)
 	top.topTab = "top"

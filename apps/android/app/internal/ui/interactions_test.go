@@ -266,13 +266,6 @@ func TestSelfSettingsEntryOpensSettings(t *testing.T) {
 	a.click("settings-theme:dark").Click()
 	ops.Reset()
 	a.Layout(gtx)
-	defer func() {
-		theme := 0
-		_ = a.core.UpdatePreferences(context.Background(), application.PreferencePatch{Theme: &theme})
-		setPalette(false)
-		a.dark, a.themed = false, false
-		a.theme.Bg, a.theme.Fg = colorBg, colorFg
-	}()
 	if got := a.core.Preferences().Theme; got != 2 {
 		t.Fatalf("theme preference = %d, want dark", got)
 	}
