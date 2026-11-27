@@ -350,7 +350,6 @@ func TestCaptureMigratedScreens(t *testing.T) {
 	}
 	capture("login")
 	h.login()
-	h.click("校园")
 	capture("boards")
 	h.click("Go 讨论 · Go")
 	h.click("测试主题")
@@ -754,22 +753,24 @@ func TestRealResponseFailureIsVisibleAndRetryLoadsSamePage(t *testing.T) {
 }
 
 func TestLoggedInContentFitsNativeWindowSizes(t *testing.T) {
-	for _, size := range [][2]int{{1100, 760}, {960, 480}, {1200, 900}} {
+	for _, size := range [][2]int{{720, 480}, {999, 600}, {1000, 600}, {1100, 760}} {
 		for _, scale := range []float32{1, 1.25, 1.5, 2} {
 			t.Run(fmt.Sprintf("%dx%d-scale%.2f", size[0], size[1], scale), func(t *testing.T) {
 				h := newHarness(t)
 				h.view.SetSize(size[0], size[1])
 				h.view.SetScale(scale)
 				h.login()
-				contentLeft := h.app.navWidth()
-				for _, page := range []string{"home", "top", "compose", "contacts", "self", "settings"} {
-					h.goTo(Route{Page: Page(page)})
+				for _, page := range []Page{"home", "top", "compose", "contacts", "self", "settings"} {
+					h.goTo(Route{Page: page})
+					contentWidth := h.app.workspaceWidth(pageWidthLimit(page))
+					contentLeft := (h.app.windowWidth - contentWidth) / 2
+					contentRight := contentLeft + contentWidth
 					label := h.app.title()
 					if page == "settings" {
 						label = "外观"
 					}
 					r, ok := h.view.Find(label)
-					if !ok || r.X < contentLeft || r.Y < 0 || r.W <= 0 || r.H <= 0 || r.X+r.W > float32(size[0])+1 || r.Y+r.H > float32(size[1])+1 {
+					if !ok || r.X < contentLeft-1 || r.Y < 0 || r.W <= 0 || r.H <= 0 || r.X+r.W > contentRight+1 || r.Y+r.H > h.app.windowHeight+1 {
 						t.Errorf("page %s has invisible content %q at %+v, found %t", page, label, r, ok)
 					}
 				}
@@ -830,7 +831,6 @@ func TestDesktopNoticeExpiresAutomatically(t *testing.T) {
 func TestLoginBrowseReplyAndDraftLifecycle(t *testing.T) {
 	h := newHarness(t)
 	h.login()
-	h.click("校园")
 	h.click("Go 讨论 · Go")
 	h.click("测试主题")
 	h.has("你好 北邮")
@@ -877,26 +877,29 @@ func TestHomeShowsSubsectionCardsInBoardPane(t *testing.T) {
 	h := newHarness(t)
 	h.login()
 	h.has("Go 讨论 · Go")
-	// The subsection appears as a navigable card in the board pane, not in
-	// the sidebar, and its boards load only after entering it.
+	// Child sections are entered from the directory; their boards do not
+	// render until the child is selected.
 	h.has("进入子分区 院系")
 	if h.view.HasText("计算机学院 · CS") {
 		t.Fatal("subsection boards leaked before entering the subsection")
 	}
 	h.click("进入子分区 院系")
 	h.has("计算机学院 · CS")
-	h.has("校园 > 院系 · 1 个版面")
+	h.has("校园 > 院系")
 	if h.app.section.Name != "1" || len(h.app.boards) != 1 {
 		t.Fatalf("subsection not entered: %+v", h.app.section)
 	}
+	h.click("选择分区")
 	h.click("返回上级分区")
+	h.has("Go 讨论 · Go")
+	h.click("选择分区")
+	h.click("校园")
 	h.has("Go 讨论 · Go")
 }
 
 func TestThreadReactionsCollectionAndQuoteMatchReference(t *testing.T) {
 	h := newHarness(t)
 	h.login()
-	h.click("校园")
 	h.click("Go 讨论 · Go")
 	h.click("测试主题")
 	h.has("赞 2")

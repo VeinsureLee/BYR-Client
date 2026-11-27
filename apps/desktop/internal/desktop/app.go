@@ -79,6 +79,8 @@ type App struct {
 	remember                bool
 	sections                []forum.Section
 	section                 forum.Section
+	sectionCrumbs           map[forum.Scalar]sectionCrumb
+	homeAllBoards           bool
 	board                   forum.Board
 	thread                  forum.Thread
 	threadScrollPending     bool
@@ -573,7 +575,9 @@ func (a *App) refreshCurrent() {
 	}
 	a.route.Number = 1
 	a.pageJump = ""
-	a.route.Sub = ""
+	if a.route.Page != "home" {
+		a.route.Sub = ""
+	}
 	if a.route.Page == "board" || a.route.Page == "timeline" {
 		a.desktopListState(a.articleListKey()).ScrollTo(0, ui.Start)
 	}
@@ -586,27 +590,7 @@ func (a *App) load() {
 	p := forum.Page{Number: r.Number}
 	switch r.Page {
 	case "home":
-		selected := string(a.section.Name)
-		if r.Name != "" {
-			selected = r.Name
-		}
-		a.loadData("加载分区与版面", func(ctx context.Context) (func(), error) {
-			v, err := a.Core.LoadSections(ctx)
-			if err != nil {
-				return nil, err
-			}
-			if selected == "" && len(v.Sections) > 0 {
-				selected = string(v.Sections[0].Name)
-			}
-			var section forum.Section
-			if selected != "" {
-				section, err = a.Core.LoadSection(ctx, selected)
-				if err != nil {
-					return nil, err
-				}
-			}
-			return func() { a.sections = v.Sections; a.section = section; a.boards = section.Boards }, nil
-		})
+		a.loadHome(r)
 	case "board":
 		a.board = forum.Board{Name: r.Name}
 		a.loadData("加载版面", func(ctx context.Context) (func(), error) {

@@ -10,124 +10,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *App) homeView(c *ui.Context) {
-	if a.compactNavigation() {
-		ui.Column(c).Fill().Gap(12).Children(func() {
-			ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
-				for _, s := range a.sections {
-					label := s.Description
-					if label == "" {
-						label = string(s.Name)
-					}
-					tone := quiet
-					if a.section.Name == s.Name || a.section.Parent == s.Name {
-						tone = selected
-					}
-					if control(c, "分区："+label, "board", tone).Clicked() {
-						a.loadSection(string(s.Name))
-					}
-				}
-			})
-			a.homeContent(c)
-		})
-		return
-	}
-	ui.Row(c).Fill().Gap(16).Children(func() {
-		ui.Column(c).Width(224).Shrink(0).FillHeight().Background(c.Theme().Surface).
-			Border(1, c.Theme().Border).Radius(12).Padding(12).Gap(4).Children(func() {
-			ui.Text(c, "分区").FontSize(a.textSize(c, 12)).FontWeight(600).TextColor(c.Theme().TextMuted).Padding(2, 8)
-			if len(a.sections) == 0 {
-				emptyState(c, "board", "暂无可浏览的分区", "当前没有可显示的分区。")
-			} else {
-				ui.Scroll(c).FillWidth().Grow(1).Children(func() {
-					ui.Column(c).FillWidth().Gap(2).Children(func() {
-						// Subsections live in the board pane as navigable cards; the
-						// sidebar keeps only the root sections.
-						for _, s := range a.sections {
-							a.sectionButton(c, s)
-						}
-					})
-				})
-			}
-		})
-		a.homeContent(c)
-	})
-}
-
-func (a *App) homeScrollState() *ui.ScrollState {
-	if a.homeScrolls == nil {
-		a.homeScrolls = make(map[string]*ui.ScrollState)
-	}
-	key := string(a.section.Name) + "\x00" + a.boardFilter
-	state := a.homeScrolls[key]
-	if state == nil {
-		state = &ui.ScrollState{}
-		a.homeScrolls[key] = state
-	}
-	return state
-}
-
-func (a *App) homeContent(c *ui.Context) {
-	ui.Column(c).Grow(1).MinWidth(0).FillHeight().Gap(12).Children(func() {
-		ui.Row(c).FillWidth().Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Text(c, "发现版面").FontSize(a.textSize(c, 22)).FontWeight(600)
-				detail := []string{}
-				if path := a.sectionPath(); path != "" {
-					detail = append(detail, path)
-				}
-				detail = append(detail, fmt.Sprintf("%d 个版面", len(a.boards)))
-				if len(a.section.Subsections) > 0 {
-					detail = append(detail, fmt.Sprintf("%d 个子分区", len(a.section.Subsections)))
-				}
-				ui.Text(c, strings.Join(detail, " · ")).FontSize(a.textSize(c, 12)).TextColor(c.Theme().TextMuted)
-			})
-			if a.section.Parent != "" {
-				a.action(c, "返回上级分区", "back", quiet, func() { a.loadSection(string(a.section.Parent)) })
-			}
-			a.action(c, "全部版面", "board", quiet, a.loadAllBoards)
-			a.action(c, "推荐", "hot", tonal, func() {
-				a.navigate(Route{Page: "top", Sub: "recommend"}, true)
-			})
-		})
-		hasBoard := false
-		for _, board := range a.boards {
-			if has(board.Name+" "+board.Description, a.boardFilter) {
-				hasBoard = true
-				break
-			}
-		}
-		if !hasBoard && len(a.section.Subsections) == 0 {
-			emptyState(c, "board", "没有匹配的版面", "换一个关键词，或选择其他分区。")
-			return
-		}
-		ui.Scroll(c).Grow(1).FillWidth().TrackScroll(a.homeScrollState()).Children(func() {
-			ui.Column(c).FillWidth().Gap(10).Children(func() {
-				if len(a.section.Subsections) > 0 {
-					ui.Text(c, "子分区").FontSize(a.textSize(c, 12)).FontWeight(600).TextColor(c.Theme().TextMuted).Padding(2, 4)
-					ui.Column(c).FillWidth().Gap(8).Children(func() {
-						for _, sub := range a.section.Subsections {
-							a.sectionRow(c, sub)
-						}
-					})
-				}
-				for _, b := range a.boards {
-					if has(b.Name+" "+b.Description, a.boardFilter) {
-						a.boardRow(c, b)
-					}
-				}
-			})
-		})
-	})
-}
-
-// sectionRow is a navigable subsection card in the board pane. Clicking it
-// enters that subsection instead of hiding its boards behind the sidebar.
 func (a *App) sectionRow(c *ui.Context, s forum.Section) {
-	title := s.Description
-	if title == "" {
-		title = string(s.Name)
-	}
+	title := sectionLabel(s)
 	active := a.section.Name == s.Name
 	e := ui.ButtonBase(c.Key("subsection-"+string(s.Name))).Label("进入子分区 "+title).FillWidth().
 		Row().AlignItems(ui.Center).Padding(13, 14).Gap(10).Radius(12).Selected(active)
@@ -153,75 +37,15 @@ func (a *App) sectionRow(c *ui.Context, s forum.Section) {
 	}
 }
 
-// sectionPath renders the loaded section's parent chain for the header, so
-// the hierarchy stays visible while browsing subsections.
-func (a *App) sectionPath() string {
-	if a.section.Name == "" {
-		return ""
+func boardLabel(b forum.Board) string {
+	if b.Description == "" || b.Description == b.Name {
+		return b.Name
 	}
-	labels := []string{}
-	if a.section.Parent != "" {
-		labels = append(labels, a.sectionDisplay(a.section.Parent))
-	}
-	labels = append(labels, a.sectionDisplay(a.section.Name))
-	return strings.Join(labels, " > ")
+	return b.Description + " · " + b.Name
 }
 
-func (a *App) sectionDisplay(name forum.Scalar) string {
-	for _, s := range a.sections {
-		if s.Name == name && s.Description != "" {
-			return s.Description
-		}
-	}
-	if a.section.Name == name && a.section.Description != "" {
-		return a.section.Description
-	}
-	return string(name)
-}
-
-func (a *App) sectionButton(c *ui.Context, s forum.Section) {
-	label := s.Description
-	if label == "" {
-		label = string(s.Name)
-	}
-	active := a.section.Name == s.Name || a.section.Parent == s.Name
-	e := ui.ButtonBase(c.Key("section-"+string(s.Name))).Label(label).FillWidth().
-		Row().AlignItems(ui.Center).Justify(ui.Start).Padding(7, 10).Radius(8).Selected(active)
-	fg := c.Theme().Text
-	switch {
-	case active:
-		e.Background(accentSurface(c))
-		fg = c.Theme().Accent
-	case e.Hovered():
-		e.Background(c.Theme().SurfaceHover)
-	}
-	e.TextColor(fg).Children(func() {
-		ui.Text(c, label).FontSize(13).MaxLines(1).Ellipsis("…")
-	})
-	if e.Clicked() {
-		a.loadSection(string(s.Name))
-	}
-}
-func (a *App) loadSection(name string) {
-	a.loadData("加载分区", func(ctx context.Context) (func(), error) {
-		v, err := a.Core.LoadSection(ctx, name)
-		return func() { a.section = v; a.boards = v.Boards }, err
-	})
-}
-func (a *App) loadAllBoards() {
-	a.loadData("加载全部版面", func(ctx context.Context) (func(), error) {
-		out, err := a.Core.LoadAllBoards(ctx)
-		return func() {
-			a.boards = out
-			a.section = forum.Section{}
-		}, err
-	})
-}
 func (a *App) boardRow(c *ui.Context, b forum.Board) {
-	label := b.Description + " · " + b.Name
-	if b.Description == "" {
-		label = b.Name
-	}
+	label := boardLabel(b)
 	ui.Column(c.Key("board-"+b.Name)).FillWidth().Padding(13, 14).Gap(5).
 		Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(12).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {

@@ -57,6 +57,9 @@ func (a *App) resetAccountUI() {
 	a.mailEditor = mailEditor{}
 	a.sections = nil
 	a.section = forum.Section{}
+	a.sectionCrumbs = nil
+	a.homeAllBoards = false
+	a.boardFilter = ""
 	a.board = forum.Board{}
 	a.thread = forum.Thread{}
 	a.threadModels = nil
