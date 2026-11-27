@@ -124,7 +124,7 @@ func (a *App) savedAccountRow(gtx layout.Context, account application.SavedAccou
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return a.avatarCircle(gtx, account.Username, 34, a.palette.Selection, a.palette.Accent)
+							return a.avatarCircle(gtx, account.Username, 34, a.palette.Selection, a.palette.AccentInk)
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {

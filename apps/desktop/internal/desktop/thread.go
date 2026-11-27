@@ -417,7 +417,7 @@ func (a *App) threadHeader(c *ui.Context) {
 	}
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
 		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-			if control(c, "版面："+board, "board", quiet).Clicked() {
+			if a.control(c, "版面："+board, "board", quiet).Clicked() {
 				a.navigate(Route{Page: "board", Name: a.threadBoard()}, true)
 			}
 			if bool(a.thread.IsTop) {

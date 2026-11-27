@@ -2,7 +2,18 @@ package ui
 
 import (
 	"context"
+	"image"
+	"image/color"
 	"testing"
+	"time"
+
+	"gioui.org/gpu/headless"
+	"gioui.org/io/input"
+	"gioui.org/io/key"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/paint"
+	"gioui.org/unit"
 
 	"github.com/VeinsureLee/BYR-Client/core/appearance"
 	"github.com/VeinsureLee/BYR-Client/core/application"
@@ -83,13 +94,67 @@ func TestAndroidPaletteChoiceUpdatesLiveThemeWithoutResettingPageState(t *testin
 		t.Fatalf("palette change navigated away from settings: %+v", a.stack)
 	}
 
-	a.click("settings-scheme:" + string(appearance.Plum)).Click()
+	a.click("settings-scheme:" + string(appearance.NailongYellow)).Click()
 	renderAppAt(t, a, 420, 700, 1)
 	renderAppAt(t, a, 420, 700, 1)
-	if got := a.core.Preferences().ColorScheme; got != string(appearance.Plum) {
-		t.Fatalf("selected scheme after switching again = %q", got)
+	if want := appearance.Resolve(appearance.NailongYellow, true); a.palette != want || a.theme.ContrastBg != want.Accent {
+		t.Fatalf("live dark Nailong palette = %+v, want %+v", a.palette, want)
 	}
-	if want := appearance.Resolve(appearance.Plum, true); a.palette.Accent != want.Accent || a.palette.Selection != want.Selection {
-		t.Fatalf("plum palette = accent:%v selection:%v, want %+v", a.palette.Accent, a.palette.Selection, want)
+	a.click("settings-theme:light").Click()
+	renderAppAt(t, a, 420, 700, 1)
+	renderAppAt(t, a, 420, 700, 1)
+	if got := a.core.Preferences(); got.ColorScheme != string(appearance.NailongYellow) || got.Theme != 1 || got.FontScale != fontScale || !got.IPv6 {
+		t.Fatalf("selected scheme or unrelated settings lost: %+v", got)
+	}
+	if want := appearance.Resolve(appearance.NailongYellow, false); a.palette != want || a.theme.ContrastFg != want.AccentText {
+		t.Fatalf("live light Nailong palette = %+v, want %+v", a.palette, want)
+	}
+}
+
+func TestAndroidNailongFilledButtonPaintsBoundaryAndFocusGap(t *testing.T) {
+	const w, h, top = 160, 72, 12
+	window, err := headless.NewWindow(w, h)
+	if err != nil {
+		t.Skipf("headless renderer unavailable: %v", err)
+	}
+	defer window.Release()
+	a := previewApp(t)
+	var router input.Router
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops: &ops, Source: router.Source(), Now: time.Now(),
+		Constraints: layout.Exact(image.Pt(w, h)),
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+	}
+	frame := func() {
+		t.Helper()
+		ops.Reset()
+		paint.Fill(gtx.Ops, a.palette.Surface)
+		layout.Inset{Top: top, Left: 12, Right: 12}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			dims, _ := a.primaryButton(gtx, "post", "发帖")
+			return dims
+		})
+		router.Frame(&ops)
+		if err := window.Frame(&ops); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.setPalette(appearance.NailongYellow, false)
+	frame()
+	gtx.Execute(key.FocusCmd{Tag: a.click("post")})
+	for _, dark := range []bool{false, true} {
+		a.setPalette(appearance.NailongYellow, dark)
+		frame()
+		img := image.NewRGBA(image.Rect(0, 0, w, h))
+		if err := window.Screenshot(img); err != nil {
+			t.Fatal(err)
+		}
+		p := a.palette
+		for dy, want := range map[int]color.NRGBA{-3: p.AccentInk, -1: p.Surface, 1: p.AccentBorder, 3: p.Accent} {
+			got := color.NRGBAModel.Convert(img.At(w/2, top+dy)).(color.NRGBA)
+			if got != want {
+				t.Errorf("dark=%v y=%d: got %s, want %s", dark, top+dy, appearance.Hex(got), appearance.Hex(want))
+			}
+		}
 	}
 }

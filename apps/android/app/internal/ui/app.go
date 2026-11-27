@@ -16,6 +16,7 @@ import (
 	"gioui.org/font/opentype"
 	"gioui.org/io/clipboard"
 	"gioui.org/io/key"
+	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -1110,7 +1111,7 @@ func (a *App) requestErrorPage(gtx layout.Context) layout.Dimensions {
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					btn := a.click("retry-page")
 					clicked := btn.Clicked(gtx)
-					dims := material.Button(a.theme, btn, "重试").Layout(gtx)
+					dims := a.compactButton(gtx, btn, "重试")
 					if clicked {
 						a.failed = false
 						a.reloadCurrent()
@@ -1217,7 +1218,7 @@ func (a *App) loadingPage(gtx layout.Context, text string) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				loader := material.Loader(a.theme)
-				loader.Color = a.theme.ContrastBg
+				loader.Color = a.palette.AccentInk
 				return loader.Layout(gtx)
 			}),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
@@ -1247,7 +1248,7 @@ func (a *App) errorPage(gtx layout.Context) layout.Dimensions {
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					btn := a.click("retry-init")
 					clicked := btn.Clicked(gtx)
-					dims := material.Button(a.theme, btn, "重试").Layout(gtx)
+					dims := a.compactButton(gtx, btn, "重试")
 					if clicked {
 						a.started = false
 						a.initErr = ""
@@ -1518,7 +1519,7 @@ func (a *App) refreshCurrent() {
 
 func (a *App) statusBar(gtx layout.Context) layout.Dimensions {
 	bg := a.palette.Selection
-	fg := a.theme.ContrastBg
+	fg := a.palette.AccentInk
 	if a.failed {
 		bg = a.palette.DangerSoft
 		fg = a.palette.Danger
@@ -1624,7 +1625,7 @@ func (a *App) navigationRail(gtx layout.Context) layout.Dimensions {
 				return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					l := material.Label(a.theme, unit.Sp(13), "BYR")
 					l.Font.Weight = font.SemiBold
-					l.Color = a.palette.Accent
+					l.Color = a.palette.AccentInk
 					return l.Layout(gtx)
 				})
 			}),
@@ -1642,7 +1643,7 @@ func (a *App) navigationRail(gtx layout.Context) layout.Dimensions {
 							inner := layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10), Left: unit.Dp(4), Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								fg := a.palette.TextMuted
 								if active {
-									fg = a.palette.Accent
+									fg = a.palette.AccentInk
 								}
 								return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1703,13 +1704,13 @@ func (a *App) bottomNav(gtx layout.Context) layout.Dimensions {
 							return layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return a.composeNavCircle(gtx)
+										return a.composeNavCircle(gtx, btn)
 									}),
 									layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 										return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 											l := material.Label(a.theme, unit.Sp(10), tab.label)
-											l.Color = a.palette.Accent
+											l.Color = a.palette.AccentInk
 											l.Font.Weight = 600
 											return l.Layout(gtx)
 										})
@@ -1723,7 +1724,7 @@ func (a *App) bottomNav(gtx layout.Context) layout.Dimensions {
 							inner := layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								fg := a.palette.TextMuted
 								if active {
-									fg = a.palette.Accent
+									fg = a.palette.AccentInk
 								}
 								return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1764,17 +1765,16 @@ func (a *App) bottomNav(gtx layout.Context) layout.Dimensions {
 	)
 }
 
-func (a *App) composeNavCircle(gtx layout.Context) layout.Dimensions {
-	size := gtx.Dp(unit.Dp(42))
-	gtx.Constraints = layout.Exact(image.Pt(size, size))
-	m := op.Record(gtx.Ops)
-	layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return a.drawIcon(gtx, "plus", 22, a.theme.ContrastFg)
+func (a *App) composeNavCircle(gtx layout.Context, btn *widget.Clickable) layout.Dimensions {
+	px := gtx.Dp(42)
+	size := image.Pt(px, px)
+	gtx.Constraints = layout.Exact(size)
+	bg, fg := a.filledButtonColors(btn, gtx.Enabled())
+	a.paintFilledButton(gtx, size, px/2, bg)
+	a.paintButtonFocus(gtx, btn, size, px/2)
+	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return a.drawIcon(gtx, "plus", 22, fg)
 	})
-	call := m.Stop()
-	paint.FillShape(gtx.Ops, a.palette.Accent, clip.Ellipse(image.Rectangle{Max: image.Pt(size, size)}).Op(gtx.Ops))
-	call.Add(gtx.Ops)
-	return layout.Dimensions{Size: image.Pt(size, size)}
 }
 
 func (a *App) navPage(page Page) Page {
@@ -1927,7 +1927,9 @@ func (a *App) inputBox(gtx layout.Context, editor *widget.Editor, hint string) l
 	m := op.Record(gtx.Ops)
 	inner := layout.Inset{Top: unit.Dp(12), Bottom: unit.Dp(12), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
-		return material.Editor(a.theme, editor, hint).Layout(gtx)
+		field := material.Editor(a.theme, editor, hint)
+		field.HintColor, field.SelectionColor = a.hintColor(), a.palette.Selection
+		return field.Layout(gtx)
 	})
 	call := m.Stop()
 	size := inner.Size
@@ -1936,7 +1938,7 @@ func (a *App) inputBox(gtx layout.Context, editor *widget.Editor, hint string) l
 	}
 	borderColor := a.palette.InputBorder
 	if gtx.Focused(editor) {
-		borderColor = a.theme.ContrastBg
+		borderColor = a.palette.AccentInk
 	}
 	paint.FillShape(gtx.Ops, borderColor, clip.RRect{Rect: image.Rectangle{Max: size}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
 	paint.FillShape(gtx.Ops, a.palette.Surface,
@@ -1968,25 +1970,24 @@ func (a *App) measureButtonLabel(gtx layout.Context, label string, fg color.NRGB
 }
 
 func (a *App) primaryButtonState(gtx layout.Context, key, label string, enabled bool) (layout.Dimensions, bool) {
-	btn := a.click(key)
-	clicked := btn.Clicked(gtx)
-	size := image.Pt(gtx.Constraints.Max.X, gtx.Dp(unit.Dp(48)))
-	bg := a.theme.ContrastBg
-	fg := a.theme.ContrastFg
 	if !enabled {
-		bg = a.palette.Border
-		fg = a.palette.TextMuted
-	} else if btn.Pressed() {
-		bg = a.palette.AccentPressed
+		gtx = gtx.Disabled()
 	}
+	btn := a.click(key)
+	clicked := btn.Clicked(gtx) && gtx.Enabled()
+	size := image.Pt(gtx.Constraints.Max.X, gtx.Dp(48))
+	radius := gtx.Dp(12)
 	dims := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		gtx.Constraints = layout.Exact(size)
-		paint.FillShape(gtx.Ops, bg, clip.RRect{Rect: image.Rectangle{Max: size}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
+		semantic.Button.Add(gtx.Ops)
+		bg, fg := a.filledButtonColors(btn, gtx.Enabled())
+		a.paintFilledButton(gtx, size, radius, bg)
 		labelDims, labelCall := a.measureButtonLabel(gtx, label, fg, size)
-		op.Offset(centeredTextOffset(size, labelDims.Size)).Add(gtx.Ops)
+		offset := op.Offset(centeredTextOffset(size, labelDims.Size)).Push(gtx.Ops)
 		labelCall.Add(gtx.Ops)
+		offset.Pop()
 		return layout.Dimensions{Size: size}
 	})
+	a.paintButtonFocus(gtx, btn, dims.Size, radius)
 	return dims, clicked
 }
 

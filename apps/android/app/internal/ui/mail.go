@@ -592,7 +592,7 @@ func (a *App) chatBubble(gtx layout.Context, name string, message application.Ch
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							l := material.Label(a.theme, unit.Sp(11), who+" · "+formatTime(message.Mail.PostTime))
-							l.Color = a.palette.Accent
+							l.Color = a.palette.AccentInk
 							l.Font.Weight = 600
 							return l.Layout(gtx)
 						}),

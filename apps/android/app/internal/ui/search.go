@@ -423,7 +423,7 @@ func (a *App) searchResultsList(gtx layout.Context, route Route) layout.Dimensio
 						if a.searchPagination.TotalItems == 0 {
 							return layout.Dimensions{}
 						}
-						return a.badgeChip(gtx, fmt.Sprintf("%d 条", a.searchPagination.TotalItems), a.palette.Selection, a.palette.Accent)
+						return a.badgeChip(gtx, fmt.Sprintf("%d 条", a.searchPagination.TotalItems), a.palette.Selection, a.palette.AccentInk)
 					}),
 				)
 			})

@@ -265,7 +265,7 @@ func (a *App) composePage(gtx layout.Context) layout.Dimensions {
 			return a.card(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return a.iconTile(gtx, "edit", 40, a.palette.Selection, a.palette.Accent)
+						return a.iconTile(gtx, "edit", 40, a.palette.Selection, a.palette.AccentInk)
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -367,14 +367,14 @@ func (a *App) composePage(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
-								layout.Flexed(1, material.CheckBox(a.theme, &c.anonymous, "匿名").Layout),
-								layout.Flexed(1, material.CheckBox(a.theme, &c.signature, "使用签名").Layout),
+								layout.Flexed(1, a.checkBox(&c.anonymous, "匿名").Layout),
+								layout.Flexed(1, a.checkBox(&c.signature, "使用签名").Layout),
 							)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
-								layout.Flexed(1, material.CheckBox(a.theme, &c.email, "回复邮件提醒").Layout),
-								layout.Flexed(1, material.CheckBox(a.theme, &c.outgo, "允许转出").Layout),
+								layout.Flexed(1, a.checkBox(&c.email, "回复邮件提醒").Layout),
+								layout.Flexed(1, a.checkBox(&c.outgo, "允许转出").Layout),
 							)
 						}),
 					)

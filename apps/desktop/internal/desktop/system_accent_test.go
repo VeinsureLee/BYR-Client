@@ -38,12 +38,11 @@ func TestDesktopThemeKeepsPaletteUnderSystemAccent(t *testing.T) {
 	for _, scheme := range appearance.Schemes() {
 		for _, dark := range []bool{false, true} {
 			palette := appearance.Resolve(scheme, dark)
-			theme := forumThemeWithPreferences(scheme, dark, 1.2, prefs)
-			if theme.Accent != ui.Hex(appearance.Hex(palette.Accent)) ||
-				theme.AccentHover != ui.Hex(appearance.Hex(palette.AccentHover)) ||
-				theme.AccentPressed != ui.Hex(appearance.Hex(palette.AccentPressed)) ||
-				theme.AccentText != ui.Hex(appearance.Hex(palette.AccentText)) ||
-				theme.Selection != ui.Hex(appearance.Hex(palette.Selection)) {
+			base := forumTheme(palette, dark, 1.2)
+			theme := forumThemeWithPreferences(palette, dark, 1.2, prefs)
+			if theme.Accent != base.Accent || theme.InactiveAccent != base.InactiveAccent ||
+				theme.AccentHover != base.AccentHover || theme.AccentPressed != base.AccentPressed ||
+				theme.AccentText != base.AccentText || theme.Selection != base.Selection {
 				t.Errorf("%s dark=%v system accent replaced the selected palette", scheme, dark)
 			}
 			if theme.Focus != theme.Accent || theme.Focus.A != 255 {
@@ -58,7 +57,7 @@ func TestDesktopThemeKeepsPaletteUnderSystemAccent(t *testing.T) {
 }
 
 func TestDesktopSystemAccentDoesNotOverrideRenderedSchemeOrSavedPreference(t *testing.T) {
-	for _, scheme := range []appearance.Scheme{appearance.BYRBlue, appearance.Pine, appearance.Plum} {
+	for _, scheme := range appearance.Schemes() {
 		for _, themeMode := range []int{1, 2} {
 			name := string(scheme) + "-theme" + string(rune('0'+themeMode))
 			t.Run(name, func(t *testing.T) {
@@ -96,7 +95,7 @@ func TestDesktopSelectedPaletteSurvivesRestartWithSystemAccent(t *testing.T) {
 	backend := &desktopHistoryBackend{}
 	first := newHarnessWithStorage(t, backend)
 	first.login()
-	scheme := string(appearance.Plum)
+	scheme := string(appearance.NailongYellow)
 	themeMode := 2
 	if err := first.app.Core.UpdatePreferences(context.Background(), application.PreferencePatch{
 		ColorScheme: &scheme, Theme: &themeMode,
@@ -113,10 +112,10 @@ func TestDesktopSelectedPaletteSurvivesRestartWithSystemAccent(t *testing.T) {
 	}
 	second.goTo(Route{Page: "search"})
 	second.view.Frame()
-	palette := appearance.Resolve(appearance.Plum, true)
+	palette := appearance.Resolve(appearance.NailongYellow, true)
 	img := second.view.Image()
 	if got := countRGB(img, ui.Hex(appearance.Hex(palette.Accent))); got == 0 {
-		t.Fatalf("restart did not render the plum accent (want %s)", appearance.Hex(palette.Accent))
+		t.Fatalf("restart did not render the Nailong fill (want %s)", appearance.Hex(palette.Accent))
 	}
 	if got := countRGB(img, systemAccentPreferences().Accent); got != 0 {
 		t.Fatalf("restart rendered the system accent: %d pixels", got)

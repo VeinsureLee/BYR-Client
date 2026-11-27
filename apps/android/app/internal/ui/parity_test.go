@@ -16,6 +16,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
+	"github.com/VeinsureLee/BYR-Client/core/appearance"
 	"github.com/VeinsureLee/BYR-Client/core/application"
 	"github.com/VeinsureLee/BYR-Client/core/forum"
 )
@@ -30,14 +31,18 @@ func TestSystemBarsFollowLightAndDarkTheme(t *testing.T) {
 	defer a.Close()
 	window := &recordingSystemBarWindow{}
 	a.window = window
+	scheme := string(appearance.NailongYellow)
+	if err := a.core.UpdatePreferences(t.Context(), application.PreferencePatch{ColorScheme: &scheme}); err != nil {
+		t.Fatal(err)
+	}
 	setThemePreferenceForTest(t, a, 2)
 	a.applyTheme()
-	if len(window.colors) != 1 || window.colors[0] != a.palette.Background {
+	if len(window.colors) != 1 || window.colors[0] != appearance.Resolve(appearance.NailongYellow, true).Background {
 		t.Fatalf("dark system bar colors = %+v, want dark surface %v", window.colors, a.palette.Background)
 	}
 	setThemePreferenceForTest(t, a, 1)
 	a.applyTheme()
-	if len(window.colors) != 2 || window.colors[1] != a.palette.Background {
+	if len(window.colors) != 2 || window.colors[1] != appearance.Resolve(appearance.NailongYellow, false).Background {
 		t.Fatalf("light system bar colors = %+v, want light surface %v", window.colors, a.palette.Background)
 	}
 }

@@ -8,9 +8,10 @@ import (
 type Scheme string
 
 const (
-	BYRBlue Scheme = "byr-blue"
-	Pine    Scheme = "pine"
-	Plum    Scheme = "plum"
+	BYRBlue       Scheme = "byr-blue"
+	Pine          Scheme = "pine"
+	Plum          Scheme = "plum"
+	NailongYellow Scheme = "nailong-yellow"
 )
 
 // Palette carries UI-independent semantic colors so each native renderer can
@@ -20,13 +21,16 @@ type Palette struct {
 	Text, TextMuted, TextFaint                        color.NRGBA
 	Border, InputBorder                               color.NRGBA
 	Accent, AccentHover, AccentPressed                color.NRGBA
-	AccentText, Selection                             color.NRGBA
+	AccentText                                        color.NRGBA // text on the primary fill
+	AccentInk                                         color.NRGBA // links, focus and selected foreground
+	Selection                                         color.NRGBA // selected background
+	AccentBorder                                      color.NRGBA // optional outline on primary fills
 	Danger, DangerSoft                                color.NRGBA
 	Success, SuccessSoft                              color.NRGBA
 	Warning, WarningSoft                              color.NRGBA
 }
 
-func Schemes() []Scheme { return []Scheme{BYRBlue, Pine, Plum} }
+func Schemes() []Scheme { return []Scheme{BYRBlue, Pine, Plum, NailongYellow} }
 
 func Normalize(s Scheme) Scheme {
 	switch Scheme(strings.ToLower(strings.TrimSpace(string(s)))) {
@@ -36,6 +40,8 @@ func Normalize(s Scheme) Scheme {
 		return Pine
 	case Plum:
 		return Plum
+	case NailongYellow:
+		return NailongYellow
 	default:
 		return BYRBlue
 	}
@@ -47,13 +53,15 @@ func Name(s Scheme) string {
 		return "松针绿"
 	case Plum:
 		return "暮紫"
+	case NailongYellow:
+		return "奶龙黄"
 	default:
 		return "北邮蓝"
 	}
 }
 
 // Resolve returns the full semantic palette for one scheme and display mode.
-// Neutral and status colors are shared; only the accent family varies by scheme.
+// Status colors are shared. Nailong Yellow also has its own neutral colors.
 func Resolve(scheme Scheme, dark bool) Palette {
 	scheme = Normalize(scheme)
 	var p Palette
@@ -75,6 +83,9 @@ func Resolve(scheme Scheme, dark bool) Palette {
 			Warning:        color.NRGBA{R: 0xF3, G: 0xCB, B: 0x80, A: 0xFF},
 			WarningSoft:    color.NRGBA{R: 0x37, G: 0x2E, B: 0x21, A: 0xFF},
 		}
+		if scheme == NailongYellow {
+			return nailongYellow(p, dark)
+		}
 		switch scheme {
 		case Pine:
 			p.Accent = color.NRGBA{R: 0x94, G: 0xD9, B: 0xB5, A: 0xFF}
@@ -89,6 +100,7 @@ func Resolve(scheme Scheme, dark bool) Palette {
 			p.AccentText = color.NRGBA{R: 0x14, G: 0x2B, B: 0x4B, A: 0xFF}
 			p.Selection = color.NRGBA{R: 0x25, G: 0x39, B: 0x54, A: 0xFF}
 		}
+		p.AccentInk = p.Accent
 		p.AccentHover = mix(p.Accent, color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}, .08)
 		p.AccentPressed = mix(p.Accent, color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}, .16)
 		return p
@@ -111,6 +123,9 @@ func Resolve(scheme Scheme, dark bool) Palette {
 		Warning:        color.NRGBA{R: 0x85, G: 0x53, B: 0x00, A: 0xFF},
 		WarningSoft:    color.NRGBA{R: 0xFF, G: 0xF3, B: 0xD8, A: 0xFF},
 	}
+	if scheme == NailongYellow {
+		return nailongYellow(p, dark)
+	}
 	switch scheme {
 	case Pine:
 		p.Accent = color.NRGBA{R: 0x26, G: 0x65, B: 0x4C, A: 0xFF}
@@ -125,9 +140,37 @@ func Resolve(scheme Scheme, dark bool) Palette {
 		p.AccentText = color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}
 		p.Selection = color.NRGBA{R: 0xE5, G: 0xEF, B: 0xFD, A: 0xFF}
 	}
+	p.AccentInk = p.Accent
 	p.AccentHover = mix(p.Accent, color.NRGBA{A: 0xFF}, .10)
 	p.AccentPressed = mix(p.Accent, color.NRGBA{A: 0xFF}, .20)
 	return p
+}
+
+func nailongYellow(p Palette, dark bool) Palette {
+	if dark {
+		p.Background, p.Surface = rgb(0x193526), rgb(0x0E1511)
+		p.Text, p.TextMuted, p.TextFaint = rgb(0xF1F6EE), rgb(0xC0D2BF), rgb(0xA5B9A9)
+		p.Accent, p.AccentText = rgb(0x9CD98C), rgb(0x102015)
+		p.AccentHover, p.AccentPressed = rgb(0xA4DC95), rgb(0xACDF9E)
+		p.AccentInk, p.Selection = rgb(0xA8E8A5), rgb(0x274432)
+		p.SurfaceHover, p.SurfacePressed = rgb(0x203428), rgb(0x2B4231)
+		p.Border, p.InputBorder = rgb(0x364D3D), rgb(0x819C87)
+		p.AccentBorder = p.InputBorder
+	} else {
+		p.Background, p.Surface = rgb(0xFFF2BE), rgb(0xFFFFFF)
+		p.Text, p.TextMuted, p.TextFaint = rgb(0x302814), rgb(0x5F553A), rgb(0x6F6141)
+		p.Accent, p.AccentText = rgb(0xFFD34F), rgb(0x30240B)
+		p.AccentHover, p.AccentPressed = rgb(0xE6BE47), rgb(0xCCA93F)
+		p.AccentInk, p.Selection = rgb(0x694B00), rgb(0xFFE7A0)
+		p.SurfaceHover, p.SurfacePressed = rgb(0xFFF4D1), rgb(0xFFE9AA)
+		p.Border, p.InputBorder = rgb(0xE4D7A9), rgb(0x857347)
+		p.AccentBorder = p.AccentInk
+	}
+	return p
+}
+
+func rgb(v uint32) color.NRGBA {
+	return color.NRGBA{R: uint8(v >> 16), G: uint8(v >> 8), B: uint8(v), A: 0xFF}
 }
 
 func mix(a, b color.NRGBA, amount float64) color.NRGBA {

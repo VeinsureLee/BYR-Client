@@ -91,7 +91,7 @@ func (a *App) loginPage(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							loader := material.Loader(a.theme)
-							loader.Color = a.theme.ContrastBg
+							loader.Color = a.palette.AccentInk
 							return loader.Layout(gtx)
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
@@ -113,7 +113,7 @@ func (a *App) loginPage(gtx layout.Context) layout.Dimensions {
 			}),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return material.CheckBox(a.theme, &a.remember, "记住登录").Layout(gtx)
+				return a.checkBox(&a.remember, "记住登录").Layout(gtx)
 			}),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -158,7 +158,7 @@ func (a *App) button(gtx layout.Context, key, label string) (layout.Dimensions, 
 	btn := a.click(key)
 	// Gio consumes the click event inside Layout, so Clicked must run first.
 	clicked := btn.Clicked(gtx)
-	dims := material.Button(a.theme, btn, label).Layout(gtx)
+	dims := a.compactButton(gtx, btn, label)
 	return dims, clicked
 }
 
@@ -168,7 +168,7 @@ func (a *App) textAction(gtx layout.Context, key, label string) (layout.Dimensio
 	dims := material.Clickable(gtx, btn, func(gtx layout.Context) layout.Dimensions {
 		return layout.Inset{Top: unit.Dp(15), Bottom: unit.Dp(15), Left: unit.Dp(8), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			l := material.Body2(a.theme, label)
-			l.Color = a.theme.ContrastBg
+			l.Color = a.palette.AccentInk
 			l.TextSize = unit.Sp(13)
 			return l.Layout(gtx)
 		})
@@ -450,7 +450,7 @@ func (a *App) sectionHeaderCard(gtx layout.Context, r Route, title, detail strin
 							if !pick {
 								return layout.Dimensions{}
 							}
-							return a.badgeChip(gtx, "选择发帖版面", a.palette.Selection, a.palette.Accent)
+							return a.badgeChip(gtx, "选择发帖版面", a.palette.Selection, a.palette.AccentInk)
 						}),
 					)
 				}),
@@ -487,7 +487,7 @@ func (a *App) sectionEntryCard(gtx layout.Context, s forum.Section, pick bool) l
 			return a.tile(gtx, false, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return a.iconTile(gtx, "hash", 36, a.palette.Selection, a.palette.Accent)
+						return a.iconTile(gtx, "hash", 36, a.palette.Selection, a.palette.AccentInk)
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -529,7 +529,7 @@ func (a *App) subsectionEntryCard(gtx layout.Context, s forum.Section, pick bool
 			return a.tile(gtx, false, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return a.iconTile(gtx, "board", 34, a.palette.Surface, a.palette.Accent)
+						return a.iconTile(gtx, "board", 34, a.palette.Surface, a.palette.AccentInk)
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(11)}.Layout),
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -571,7 +571,7 @@ func (a *App) sectionBoardCard(gtx layout.Context, b forum.Board, pick bool) lay
 			return a.tile(gtx, false, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return a.iconTile(gtx, "board", 38, a.palette.Selection, a.palette.Accent)
+						return a.iconTile(gtx, "board", 38, a.palette.Selection, a.palette.AccentInk)
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -596,7 +596,7 @@ func (a *App) sectionBoardCard(gtx layout.Context, b forum.Board, pick bool) lay
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						if pick {
-							return a.badgeChip(gtx, "选此版面", a.palette.Selection, a.palette.Accent)
+							return a.badgeChip(gtx, "选此版面", a.palette.Selection, a.palette.AccentInk)
 						}
 						return a.drawIcon(gtx, "next", 16, a.palette.TextMuted)
 					}),
@@ -673,7 +673,7 @@ func (a *App) boardCard(gtx layout.Context, b forum.Board) layout.Dimensions {
 			return a.tile(gtx, false, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return a.iconTile(gtx, "board", 38, a.palette.Selection, a.palette.Accent)
+						return a.iconTile(gtx, "board", 38, a.palette.Selection, a.palette.AccentInk)
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -1243,7 +1243,7 @@ func (a *App) postCard(gtx layout.Context, index int, v forum.Article) layout.Di
 												l := material.Label(a.theme, unit.Sp(14), author)
 												l.Font.Weight = font.SemiBold
 												if !v.Author.Anonymous() && v.Author.ID != "" {
-													l.Color = a.palette.Accent
+													l.Color = a.palette.AccentInk
 												}
 												return l.Layout(gtx)
 											}
@@ -1262,7 +1262,7 @@ func (a *App) postCard(gtx layout.Context, index int, v forum.Article) layout.Di
 											if !a.isThreadAuthor(v) {
 												return layout.Dimensions{}
 											}
-											return a.badgeChip(gtx, "楼主", a.palette.Selection, a.palette.Accent)
+											return a.badgeChip(gtx, "楼主", a.palette.Selection, a.palette.AccentInk)
 										}),
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 											if !bool(v.IsTop) {
@@ -1534,7 +1534,7 @@ func (a *App) timelinePage(gtx layout.Context) layout.Dimensions {
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							if a.pagination.TotalItems > 0 {
-								return a.badgeChip(gtx, fmt.Sprintf("%d 条", a.pagination.TotalItems), a.palette.Selection, a.palette.Accent)
+								return a.badgeChip(gtx, fmt.Sprintf("%d 条", a.pagination.TotalItems), a.palette.Selection, a.palette.AccentInk)
 							}
 							return layout.Dimensions{}
 						}),
@@ -1763,7 +1763,7 @@ func (a *App) selfPage(gtx layout.Context) layout.Dimensions {
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return a.badgeChip(gtx, fmt.Sprintf("发帖 %d", u.PostCount), a.palette.Selection, a.palette.Accent)
+										return a.badgeChip(gtx, fmt.Sprintf("发帖 %d", u.PostCount), a.palette.Selection, a.palette.AccentInk)
 									}),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 										return a.badgeChip(gtx, fmt.Sprintf("积分 %d", u.Score), a.palette.WarningSoft, a.palette.Warning)
@@ -1772,7 +1772,7 @@ func (a *App) selfPage(gtx layout.Context) layout.Dimensions {
 										if !bool(u.IsOnline) {
 											return layout.Dimensions{}
 										}
-										return a.badgeChip(gtx, "在线", a.palette.Selection, a.palette.Accent)
+										return a.badgeChip(gtx, "在线", a.palette.Selection, a.palette.AccentInk)
 									}),
 								)
 							}),
@@ -1903,7 +1903,7 @@ func (a *App) selfRow(gtx layout.Context, key, icon, title, detail string, actio
 		return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return a.iconTile(gtx, icon, 34, a.palette.Selection, a.palette.Accent)
+					return a.iconTile(gtx, icon, 34, a.palette.Selection, a.palette.AccentInk)
 				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(11)}.Layout),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {

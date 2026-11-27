@@ -327,7 +327,7 @@ func (a *App) richParagraph(gtx layout.Context, runs []contentRun) layout.Dimens
 			f.Style = font.Italic
 		}
 		if run.kind == content.Link {
-			fg = a.palette.Accent
+			fg = a.palette.AccentInk
 		} else if run.style.Quote {
 			fg = a.hintColor()
 		}
@@ -448,7 +448,7 @@ func (a *App) drawInlineLine(gtx layout.Context, runs []inlineLineRun, y, lineHe
 		l := material.Label(a.theme, unit.Sp(16), item.text)
 		l.MaxLines = 1
 		if item.run.kind == content.Link {
-			l.Color = a.palette.Accent
+			l.Color = a.palette.AccentInk
 		} else {
 			if item.run.style.Bold {
 				l.Font.Weight = font.SemiBold

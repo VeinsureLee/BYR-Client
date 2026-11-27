@@ -260,7 +260,7 @@ func (a *App) userPage(gtx layout.Context) layout.Dimensions {
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 										return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												return a.badgeChip(gtx, fmt.Sprintf("发帖 %d", u.PostCount), a.palette.Selection, a.palette.Accent)
+												return a.badgeChip(gtx, fmt.Sprintf("发帖 %d", u.PostCount), a.palette.Selection, a.palette.AccentInk)
 											}),
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 												return a.badgeChip(gtx, fmt.Sprintf("积分 %d", u.Score), a.palette.WarningSoft, a.palette.Warning)
@@ -269,7 +269,7 @@ func (a *App) userPage(gtx layout.Context) layout.Dimensions {
 												if u.Level == "" {
 													return layout.Dimensions{}
 												}
-												return a.badgeChip(gtx, "等级 "+string(u.Level), a.palette.Selection, a.palette.Accent)
+												return a.badgeChip(gtx, "等级 "+string(u.Level), a.palette.Selection, a.palette.AccentInk)
 											}),
 										)
 									}),
@@ -521,8 +521,9 @@ func (a *App) settingsPage(gtx layout.Context) layout.Dimensions {
 						return l.Layout(gtx)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						children := make([]layout.FlexChild, 0, 6)
-						for _, scheme := range appearance.Schemes() {
+						schemes := appearance.Schemes()
+						children := make([]layout.FlexChild, 0, len(schemes)*2-1)
+						for _, scheme := range schemes {
 							scheme := scheme
 							children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								dims, clicked := a.schemeOption(gtx, scheme, p.ColorScheme == string(scheme))
@@ -578,7 +579,7 @@ func (a *App) settingsPage(gtx layout.Context) layout.Dimensions {
 							return l.Layout(gtx)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							dims := material.CheckBox(a.theme, &a.ipv6, "使用 IPv6 论坛地址").Layout(gtx)
+							dims := a.checkBox(&a.ipv6, "使用 IPv6 论坛地址").Layout(gtx)
 							if a.ipv6.Value != p.IPv6 && !a.busy {
 								p.IPv6 = a.ipv6.Value
 								ipv6 := p.IPv6
@@ -726,7 +727,7 @@ func (a *App) votePage(gtx layout.Context) layout.Dimensions {
 								if bool(v.IsEnd) {
 									return a.badgeChip(gtx, "已结束", a.palette.DangerSoft, a.palette.Danger)
 								}
-								return a.badgeChip(gtx, "进行中", a.palette.Selection, a.palette.Accent)
+								return a.badgeChip(gtx, "进行中", a.palette.Selection, a.palette.AccentInk)
 							}),
 						)
 					}),
@@ -823,7 +824,7 @@ func (a *App) betPage(gtx layout.Context) layout.Dimensions {
 								return a.badgeChip(gtx, "截止 "+string(v.End), a.palette.WarningSoft, a.palette.Warning)
 							}),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return a.badgeChip(gtx, fmt.Sprintf("可用积分 %d", v.Score), a.palette.Selection, a.palette.Accent)
+								return a.badgeChip(gtx, fmt.Sprintf("可用积分 %d", v.Score), a.palette.Selection, a.palette.AccentInk)
 							}),
 						)
 					}),

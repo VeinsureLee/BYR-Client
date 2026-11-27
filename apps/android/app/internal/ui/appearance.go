@@ -50,7 +50,7 @@ func (a *App) schemeOption(gtx layout.Context, scheme appearance.Scheme, selecte
 							if !selected {
 								return layout.Dimensions{}
 							}
-							return a.drawIcon(gtx, "check", 16, palette.Accent)
+							return a.drawIcon(gtx, "check", 16, palette.AccentInk)
 						}),
 					)
 				})

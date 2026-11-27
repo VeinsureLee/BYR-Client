@@ -12,6 +12,7 @@ import (
 	"gioui.org/op/paint"
 	"gioui.org/text"
 	"gioui.org/unit"
+	"gioui.org/widget"
 	"gioui.org/widget/material"
 
 	"github.com/VeinsureLee/BYR-Client/core/appearance"
@@ -24,6 +25,12 @@ func (a *App) setPalette(scheme appearance.Scheme, dark bool) {
 	a.palette = p
 	a.theme.Bg, a.theme.Fg = p.Background, p.Text
 	a.theme.ContrastBg, a.theme.ContrastFg = p.Accent, p.AccentText
+}
+
+func (a *App) checkBox(value *widget.Bool, label string) material.CheckBoxStyle {
+	box := material.CheckBox(a.theme, value, label)
+	box.IconColor = a.palette.AccentInk
+	return box
 }
 
 func (a *App) hintColor() color.NRGBA {
@@ -300,42 +307,111 @@ func (a *App) pillColor(selected, negative bool) color.NRGBA {
 		if negative {
 			return a.palette.Danger
 		}
-		return a.palette.Accent
+		return a.palette.AccentInk
 	}
 	return a.palette.TextMuted
 }
 
 func (a *App) moduleTabColors(selected bool) (color.NRGBA, color.NRGBA) {
 	if selected {
-		return a.palette.Selection, a.palette.Accent
+		return a.palette.Selection, a.palette.AccentInk
 	}
 	return a.palette.SurfaceHover, a.palette.TextMuted
+}
+
+func (a *App) filledButtonColors(btn *widget.Clickable, enabled bool) (bg, fg color.NRGBA) {
+	switch {
+	case !enabled:
+		return a.palette.Border, a.palette.TextMuted
+	case btn.Pressed():
+		return a.palette.AccentPressed, a.theme.ContrastFg
+	case btn.Hovered():
+		return a.palette.AccentHover, a.theme.ContrastFg
+	default:
+		return a.theme.ContrastBg, a.theme.ContrastFg
+	}
+}
+
+func (a *App) paintFilledButton(gtx layout.Context, size image.Point, radius int, bg color.NRGBA) {
+	rect := image.Rectangle{Max: size}
+	if border := a.palette.AccentBorder; border.A != 0 && gtx.Enabled() {
+		stroke := max(1, gtx.Dp(2))
+		if min(size.X, size.Y) > 2*stroke {
+			paint.FillShape(gtx.Ops, border, clip.UniformRRect(rect, radius).Op(gtx.Ops))
+			rect, radius = rect.Inset(stroke), max(0, radius-stroke)
+		}
+	}
+	paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect, radius).Op(gtx.Ops))
+}
+
+// When the ring extends past the hit area, paint it after Clickable.Layout
+// so the hit-area clip does not cut it off.
+func (a *App) paintButtonFocus(gtx layout.Context, btn *widget.Clickable, size image.Point, radius int) {
+	if !gtx.Enabled() || !gtx.Focused(btn) {
+		return
+	}
+	width := max(1, gtx.Dp(2))
+	outset := gtx.Dp(2) + width/2
+	rect := image.Rectangle{Max: size}.Inset(-outset)
+	path := clip.UniformRRect(rect, radius+outset).Path(gtx.Ops)
+	paint.FillShape(gtx.Ops, a.palette.AccentInk, clip.Stroke{Path: path, Width: float32(width)}.Op())
+}
+
+// compactButton keeps Material's sizing for the compact actions but gives
+// Nailong's light fills the same outline and state colors as the primary ones.
+func (a *App) compactButton(gtx layout.Context, btn *widget.Clickable, label string) layout.Dimensions {
+	b := material.Button(a.theme, btn, label)
+	if a.palette.AccentBorder.A == 0 {
+		return b.Layout(gtx)
+	}
+	radius := gtx.Dp(b.CornerRadius)
+	dims := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		semantic.Button.Add(gtx.Ops)
+		bg, fg := a.filledButtonColors(btn, gtx.Enabled())
+		minSize := gtx.Constraints.Min
+		return layout.Background{}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			a.paintFilledButton(gtx, gtx.Constraints.Min, radius, bg)
+			return layout.Dimensions{Size: gtx.Constraints.Min}
+		}, func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Min = minSize
+			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				l := material.Label(a.theme, b.TextSize, label)
+				l.Color, l.Font, l.Alignment = fg, b.Font, text.Middle
+				return b.Inset.Layout(gtx, l.Layout)
+			})
+		})
+	})
+	a.paintButtonFocus(gtx, btn, dims.Size, radius)
+	return dims
 }
 
 func (a *App) filledPill(gtx layout.Context, key, label, icon string) (layout.Dimensions, bool) {
 	btn := a.click(key)
 	clicked := btn.Clicked(gtx)
+	radius := gtx.Dp(16)
 	dims := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		semantic.Button.Add(gtx.Ops)
+		bg, fg := a.filledButtonColors(btn, gtx.Enabled())
 		m := op.Record(gtx.Ops)
 		inner := layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(13), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return a.drawIcon(gtx, icon, 16, a.theme.ContrastFg)
+					return a.drawIcon(gtx, icon, 16, fg)
 				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(5)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					l := material.Label(a.theme, unit.Sp(13), label)
-					l.Color = a.theme.ContrastFg
+					l.Color = fg
 					return l.Layout(gtx)
 				}),
 			)
 		})
 		call := m.Stop()
-		size := inner.Size
-		paint.FillShape(gtx.Ops, a.theme.ContrastBg, clip.RRect{Rect: image.Rectangle{Max: size}, NE: 16, NW: 16, SE: 16, SW: 16}.Op(gtx.Ops))
+		a.paintFilledButton(gtx, inner.Size, radius, bg)
 		call.Add(gtx.Ops)
 		return inner
 	})
+	a.paintButtonFocus(gtx, btn, dims.Size, radius)
 	return dims, clicked
 }
 
@@ -391,7 +467,7 @@ func (a *App) secondaryButton(gtx layout.Context, key, label string) (layout.Dim
 		paint.FillShape(gtx.Ops, a.palette.Surface, clip.RRect{Rect: image.Rect(1, 1, size.X-1, size.Y-1), NE: 11, NW: 11, SE: 11, SW: 11}.Op(gtx.Ops))
 		labelMacro := op.Record(gtx.Ops)
 		l := material.Label(a.theme, unit.Sp(15), label)
-		l.Color = a.palette.Accent
+		l.Color = a.palette.AccentInk
 		l.Alignment = text.Middle
 		labelDims := l.Layout(gtx)
 		labelCall := labelMacro.Stop()

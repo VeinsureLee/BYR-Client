@@ -290,15 +290,15 @@ func (a *App) avatar(gtx layout.Context, user forum.User, size unit.Dp) layout.D
 	px := gtx.Dp(size)
 	gtx.Constraints = layout.Exact(image.Pt(px, px))
 	if user.FaceURL == "" {
-		return a.avatarCircle(gtx, user.DisplayName(), size, a.palette.Selection, a.palette.Accent)
+		return a.avatarCircle(gtx, user.DisplayName(), size, a.palette.Selection, a.palette.AccentInk)
 	}
 	entry := a.imageEntry(user.FaceURL)
 	if entry.loading || entry.err != nil || entry.img == nil {
-		return a.avatarCircle(gtx, user.DisplayName(), size, a.palette.Selection, a.palette.Accent)
+		return a.avatarCircle(gtx, user.DisplayName(), size, a.palette.Selection, a.palette.AccentInk)
 	}
 	img := entry.frameAt(imageNow(gtx))
 	if img == nil {
-		return a.avatarCircle(gtx, user.DisplayName(), size, a.palette.Selection, a.palette.Accent)
+		return a.avatarCircle(gtx, user.DisplayName(), size, a.palette.Selection, a.palette.AccentInk)
 	}
 	a.markImageVisible(entry)
 	stack := clip.Ellipse(image.Rectangle{Max: image.Pt(px, px)}).Push(gtx.Ops)

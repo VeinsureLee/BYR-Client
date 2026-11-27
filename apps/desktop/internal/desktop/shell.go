@@ -48,7 +48,7 @@ func (a *App) shell(c *ui.Context) {
 		ui.Column(c).Grow(1).FillHeight().MinWidth(0).Children(func() {
 			ui.Row(c).FillWidth().Padding(12, margin).Gap(12).Background(c.Theme().Surface).Children(func() {
 				if len(a.back) > 0 {
-					back := control(c, "返回", "back", quiet).Disabled(a.busy && !a.pageLoading)
+					back := a.control(c, "返回", "back", quiet).Disabled(a.busy && !a.pageLoading)
 					if back.Clicked() {
 						a.goBack()
 					}
@@ -299,19 +299,19 @@ func (a *App) renderStatusView(c *ui.Context, reserved bool) {
 			}
 			if !a.busy {
 				if a.failed && a.retryLoad != nil {
-					if control(c, "重试", "refresh", quiet).Clicked() {
+					if a.control(c, "重试", "refresh", quiet).Clicked() {
 						a.failed = false
 						a.message = ""
 						a.retryLoad()
 					}
 				}
-				if control(c, "关闭提示", "close", quiet).Clicked() {
+				if a.control(c, "关闭提示", "close", quiet).Clicked() {
 					a.message = ""
 					a.historyNotice = ""
 					a.diagnostic = ""
 				}
 				if a.diagnostic != "" && a.device != nil {
-					if control(c, "复制诊断", "copy", quiet).Clicked() {
+					if a.control(c, "复制诊断", "copy", quiet).Clicked() {
 						detail := a.diagnostic
 						a.run("复制诊断", func(ctx context.Context) (func(), error) {
 							return func() { a.notice("诊断信息已复制") }, a.device.Copy(detail)
