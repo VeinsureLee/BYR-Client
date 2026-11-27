@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/VeinsureLee/BYR-Client/core/appearance"
+	"github.com/VeinsureLee/BYR-Client/core/application"
 	"github.com/VeinsureLee/BYR-Client/core/forum"
 	"github.com/egoist/mygo/ui"
 )
@@ -98,7 +100,21 @@ func TestDesktopReadingGeometryAndReflow(t *testing.T) {
 		})
 	}
 
+	nailong := string(appearance.NailongYellow)
+	setNailongMode := func(mode int) {
+		t.Helper()
+		if err := h.app.Core.UpdatePreferences(context.Background(), application.PreferencePatch{Theme: &mode, ColorScheme: &nailong}); err != nil {
+			t.Fatal(err)
+		}
+		h.view.Frame()
+		if want := appearance.Resolve(appearance.NailongYellow, mode == 2); h.app.palette != want {
+			t.Fatalf("Nailong palette not applied in reading mode %d", mode)
+		}
+	}
+	setNailongMode(1)
+	readingNear(t, "Nailong split board width", readingRect(t, h, "主题列表").W, 684, 1)
 	h.click("专注阅读")
+	setNailongMode(2)
 	if _, ok := h.view.Find("主题列表"); ok {
 		t.Fatal("board list visible in focus mode")
 	}

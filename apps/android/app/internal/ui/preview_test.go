@@ -17,6 +17,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 
+	"github.com/VeinsureLee/BYR-Client/core/appearance"
 	"github.com/VeinsureLee/BYR-Client/core/application"
 	"github.com/VeinsureLee/BYR-Client/core/forum"
 	"github.com/VeinsureLee/BYR-Client/core/local"
@@ -198,6 +199,26 @@ func TestPreviewScreens(t *testing.T) {
 	thread.thread = sampleThread()
 	thread.stack = []Route{{Page: PageHome}, {Page: PageThread, Name: "Go", ID: "42", Number: 1}}
 	capture("thread", thread)
+
+	// A direct thread route stays single-pane even at 840 dp. Include the
+	// loaded board snapshot and its session generation to show split reading.
+	split := previewAppWithCore(t)
+	defer split.Close()
+	source := &boardReadingSource{route: board.current(), board: board.board, generation: split.core.SessionInfo().Generation}
+	split.thread = sampleThread()
+	split.stack = []Route{{Page: PageHome}, source.route, {Page: PageThread, Name: "Go", ID: "42", Number: 1, readingFrom: source}}
+	wide := image.Pt(840, 900)
+	captureSize("reading-split-840", split, wide)
+	nailong := string(appearance.NailongYellow)
+	for _, tc := range []struct {
+		name string
+		mode int
+	}{{"light", 1}, {"dark", 2}} {
+		if err := split.core.UpdatePreferences(context.Background(), application.PreferencePatch{Theme: &tc.mode, ColorScheme: &nailong}); err != nil {
+			t.Fatal(err)
+		}
+		captureSize("reading-split-840-nailong-"+tc.name, split, wide)
+	}
 
 	longBody := previewApp(t)
 	longBodyThread := sampleThread()

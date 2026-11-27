@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/VeinsureLee/BYR-Client/apps/desktop/internal/bootstrap"
+	"github.com/VeinsureLee/BYR-Client/core/appearance"
 	"github.com/VeinsureLee/BYR-Client/core/application"
 	"github.com/VeinsureLee/BYR-Client/core/forum"
 	"github.com/VeinsureLee/BYR-Client/core/local"
@@ -351,12 +352,37 @@ func TestCaptureMigratedScreens(t *testing.T) {
 	capture("login")
 	h.login()
 	capture("boards")
+	h.mu.Lock()
+	h.overrides = map[string]string{
+		"/open/board/Go.json": strings.NewReplacer(
+			`"主题 0"`, `"测试主题"`, `"主题 1"`, `"Go 并发编程交流"`,
+			`"主题 2"`, `"分享一个跨平台项目"`, `"主题 3"`, `"新手入门资料汇总"`,
+		).Replace(boardFixture(6)),
+	}
+	h.mu.Unlock()
 	h.click("Go 讨论 · Go")
 	h.click("测试主题")
 	capture("thread")
 	for _, width := range []int{1031, 1032, 1100, 1440} {
 		h.view.SetSize(width, 760)
 		capture(fmt.Sprintf("reading-%d", width))
+	}
+	h.view.SetSize(1100, 760)
+	original := h.app.Core.Preferences()
+	nailong := string(appearance.NailongYellow)
+	for _, tc := range []struct {
+		name string
+		mode int
+	}{{"light", 1}, {"dark", 2}} {
+		if err := h.app.Core.UpdatePreferences(context.Background(), application.PreferencePatch{Theme: &tc.mode, ColorScheme: &nailong}); err != nil {
+			t.Fatal(err)
+		}
+		capture("reading-1100-nailong-" + tc.name)
+	}
+	h.click("专注阅读")
+	capture("reading-1100-nailong-dark-focus")
+	if err := h.app.Core.UpdatePreferences(context.Background(), application.PreferencePatch{Theme: &original.Theme, ColorScheme: &original.ColorScheme}); err != nil {
+		t.Fatal(err)
 	}
 	h.view.SetSize(1200, 900)
 	h.goTo(Route{Page: "search"})
