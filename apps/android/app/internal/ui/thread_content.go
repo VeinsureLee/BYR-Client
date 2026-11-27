@@ -6,9 +6,12 @@ import (
 	"unicode"
 
 	"gioui.org/font"
+	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
 	"gioui.org/unit"
+	"gioui.org/widget"
 	"gioui.org/widget/material"
 	"gioui.org/x/richtext"
 	"gioui.org/x/styledtext"
@@ -45,11 +48,17 @@ const (
 	threadFileBlock
 )
 
+const (
+	threadBodySize       unit.Sp = 16
+	threadBodyLineHeight unit.Sp = 25
+)
+
 type threadBlock struct {
-	kind  threadBlockKind
-	runs  []contentRun
-	part  content.Part
-	atoms []textAtom
+	kind      threadBlockKind
+	runs      []contentRun
+	part      content.Part
+	atoms     []textAtom
+	selection *widget.Selectable
 }
 
 type contentRun struct {
@@ -249,7 +258,7 @@ func (a *App) threadContent(article forum.Article) *postThreadContent {
 
 func (a *App) postBodyContent(gtx layout.Context, pc *postThreadContent) layout.Dimensions {
 	if pc == nil || len(pc.blocks) == 0 {
-		return material.Body1(a.theme, "(无内容)").Layout(gtx)
+		return a.threadBodyLabel("(无内容)").Layout(gtx)
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, a.contentBlocks(gtx, pc)...)
 }
@@ -281,11 +290,21 @@ func (a *App) contentBlocks(gtx layout.Context, pc *postThreadContent) []layout.
 	return children
 }
 
+func (a *App) threadBodyLabel(value string) material.LabelStyle {
+	l := material.Label(a.theme, threadBodySize, value)
+	l.LineHeight = threadBodyLineHeight
+	l.LineHeightScale = 1 // Gio otherwise multiplies the explicit line height by 1.2.
+	return l
+}
+
 func (a *App) threadParagraph(gtx layout.Context, pc *postThreadContent, index int) layout.Dimensions {
-	block := pc.blocks[index]
-	if style, ok := simpleRunStyle(block); ok {
-		l := material.Label(a.theme, unit.Sp(16), pc.paragraphText(block))
-		l.LineHeight = unit.Sp(25)
+	block := &pc.blocks[index]
+	if style, ok := simpleRunStyle(*block); ok {
+		l := a.threadBodyLabel(pc.paragraphText(*block))
+		if block.selection == nil {
+			block.selection = new(widget.Selectable)
+		}
+		l.State = block.selection
 		if style.Bold {
 			l.Font.Weight = font.SemiBold
 		}
@@ -295,7 +314,14 @@ func (a *App) threadParagraph(gtx layout.Context, pc *postThreadContent, index i
 		if style.Quote {
 			l.Color = colorHint
 		}
-		return l.Layout(gtx)
+		// Selectable labels don't publish the text semantic that static labels do.
+		m := op.Record(gtx.Ops)
+		dims := l.Layout(gtx)
+		call := m.Stop()
+		defer clip.Rect(image.Rectangle{Max: dims.Size}).Push(gtx.Ops).Pop()
+		semantic.LabelOp(l.Text).Add(gtx.Ops)
+		call.Add(gtx.Ops)
+		return dims
 	}
 	if !hasEmojiRuns(block.runs) {
 		return a.richParagraph(gtx, block.runs)
@@ -332,11 +358,12 @@ func (a *App) richParagraph(gtx layout.Context, runs []contentRun) layout.Dimens
 			fg = colorHint
 		}
 		styles = append(styles, richtext.SpanStyle{
-			Font: f, Size: unit.Sp(16), Color: fg, Content: run.text,
+			Font: f, Size: threadBodySize, Color: fg, Content: run.text,
 		})
 	}
 	paragraph := richtext.Text(nil, a.theme.Shaper, styles...)
-	paragraph.LineHeight = unit.Sp(20)
+	paragraph.LineHeight = threadBodyLineHeight
+	paragraph.LineHeightScale = 1
 	paragraph.WrapPolicy = styledtext.WrapGraphemes
 	return paragraph.Layout(gtx)
 }
@@ -354,7 +381,7 @@ func (a *App) inlineParagraph(gtx layout.Context, pc *postThreadContent, atoms [
 	if maxWidth <= 0 {
 		maxWidth = gtx.Dp(unit.Dp(320))
 	}
-	lineHeight := gtx.Sp(unit.Sp(25))
+	lineHeight := max(gtx.Sp(threadBodyLineHeight), gtx.Dp(24))
 	x, y := 0, 0
 	lineHasText := false
 	var line []inlineLineRun
@@ -445,7 +472,7 @@ func (a *App) drawInlineLine(gtx layout.Context, runs []inlineLineRun, y, lineHe
 			x += size
 			continue
 		}
-		l := material.Label(a.theme, unit.Sp(16), item.text)
+		l := a.threadBodyLabel(item.text)
 		l.MaxLines = 1
 		if item.run.kind == content.Link {
 			l.Color = colorAccent
@@ -495,7 +522,7 @@ func (a *App) runewidth(gtx layout.Context, pc *postThreadContent, atom textAtom
 			return width
 		}
 	}
-	l := material.Label(a.theme, unit.Sp(16), atom.text)
+	l := a.threadBodyLabel(atom.text)
 	l.MaxLines = 1
 	l.Font.Weight = weight
 	if atom.run.style.Italic {
@@ -504,7 +531,7 @@ func (a *App) runewidth(gtx layout.Context, pc *postThreadContent, atom textAtom
 	var scratch op.Ops
 	measureCtx := gtx
 	measureCtx.Ops = &scratch
-	measureCtx.Constraints = layout.Constraints{Max: image.Pt(100000, gtx.Sp(unit.Sp(25)))}
+	measureCtx.Constraints = layout.Constraints{Max: image.Pt(100000, gtx.Sp(threadBodyLineHeight))}
 	width := l.Layout(measureCtx).Size.X
 	if atom.text == " " && width == 0 {
 		width = gtx.Dp(unit.Dp(4))
