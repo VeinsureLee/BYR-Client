@@ -45,7 +45,7 @@ func captureNativeWindows(dir string) error {
 	}))
 	defer server.Close()
 	config := bootstrap.Config{BaseURL: server.URL, Credentials: &testCredentials{session: application.Credential{Username: "native-test", Token: "local-fixture"}}}
-	pages := []string{"home", "top", "timeline", "favorites", "compose", "search", "contacts", "self", "settings"}
+	pages := []string{"top", "timeline", "favorites", "compose", "search", "contacts", "self", "settings", "home"}
 	services, err := bootstrap.New(config)
 	if err != nil {
 		return err
@@ -56,59 +56,58 @@ func captureNativeWindows(dir string) error {
 		a := New(services.App, &testDevice{}, func(fn func()) { window.Update(fn) })
 		var renderedPage string
 		var renderedBusy bool
-		window = mygo.NewWindow(mygo.WindowOptions{Title: "BYR Native Regression", Width: 1100, Height: 760, Hidden: true, Content: ui.View(func(c *ui.Context) { a.View(c); renderedPage = string(a.route.Page); renderedBusy = a.busy })})
+		var frames int
+		window = mygo.NewWindow(mygo.WindowOptions{Title: "BYR Native Regression", Width: 1100, Height: 760, Hidden: true, Content: ui.View(func(c *ui.Context) {
+			a.View(c)
+			renderedPage, renderedBusy = string(a.route.Page), a.busy
+			frames++
+		})})
 		window.OnClosed(a.Close)
 		window.ShowInactive()
 		a.Start()
 		go func() {
 			defer mygo.App.Quit()
 			defer a.close()
-			for _, page := range pages {
-				ready := false
-				deadline := time.Now().Add(5 * time.Second)
-				for time.Now().Before(deadline) {
-					mygo.RunOnMain(func() { ready = !a.busy })
+			waitFor := func(check func() bool) bool {
+				for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+					var ready bool
+					mygo.RunOnMain(func() { ready = check() })
 					if ready {
-						break
+						return true
 					}
 					time.Sleep(10 * time.Millisecond)
 				}
-				if !ready {
-					captureErr = fmt.Errorf("native startup timeout")
-					return
-				}
+				return false
+			}
+			if !waitFor(func() bool { return !a.busy && renderedPage == "home" && !renderedBusy }) {
+				captureErr = fmt.Errorf("native home startup timeout")
+				return
+			}
+			for _, page := range pages {
 				if os.Getenv("BYR_NATIVE_CLICK") == "1" {
-					mygo.RunOnMain(func() { captureErr = nativeSidebarClick(window, page) })
+					var before int
+					mygo.RunOnMain(func() {
+						before = frames
+						captureErr = nativeTopNavClick(window, page)
+					})
 					if captureErr != nil {
 						return
+					}
+					if page == "self" || page == "settings" {
+						if !waitFor(func() bool { return frames > before }) {
+							captureErr = fmt.Errorf("native 我 menu did not render for %s", page)
+							return
+						}
+						mygo.RunOnMain(func() { captureErr = nativeMeMenuChoose(window, page) })
+						if captureErr != nil {
+							return
+						}
 					}
 				} else {
 					window.Update(func() { a.navigate(Route{Page: Page(page)}, false) })
 				}
-				// A main-thread barrier ensures the route change has been applied.
-				mygo.RunOnMain(func() {})
-				deadline = time.Now().Add(5 * time.Second)
-				for time.Now().Before(deadline) {
-					mygo.RunOnMain(func() { ready = !a.busy })
-					if ready {
-						break
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
-				if !ready {
-					captureErr = fmt.Errorf("native %s timeout", page)
-					return
-				}
-				deadline = time.Now().Add(5 * time.Second)
-				for time.Now().Before(deadline) {
-					mygo.RunOnMain(func() { ready = renderedPage == page && !renderedBusy })
-					if ready {
-						break
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
-				if !ready {
-					captureErr = fmt.Errorf("native %s never rendered (last page %s busy %t)", page, renderedPage, renderedBusy)
+				if !waitFor(func() bool { return !a.busy && renderedPage == page && !renderedBusy }) {
+					captureErr = fmt.Errorf("native %s never finished rendering", page)
 					return
 				}
 				mygo.RunOnMain(func() {

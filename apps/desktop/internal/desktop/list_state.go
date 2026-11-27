@@ -24,8 +24,12 @@ func (a *App) desktopListState(key listKey) *ui.ListState {
 	return state
 }
 
+func routeArticleListKey(r Route) listKey {
+	return listKey{Page: r.Page, Name: r.Name, Sub: r.Sub, Number: r.Number}
+}
+
 func (a *App) articleListKey() listKey {
-	key := listKey{Page: a.route.Page, Name: a.route.Name, Sub: a.route.Sub, Number: a.route.Number}
+	key := routeArticleListKey(a.route)
 	if a.route.Page == "search" {
 		key.Query = strings.TrimSpace(a.searchSubmittedQuery)
 		if key.Query == "" {

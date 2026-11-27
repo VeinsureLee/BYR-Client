@@ -20,6 +20,7 @@ var icons = func() map[string]*ui.SVG {
 		"refresh":  `<path d="M20 8a9 9 0 1 0 1 7M20 3v6h-6"/>`,
 		"back":     `<path d="m14 5-7 7 7 7"/>`,
 		"next":     `<path d="m10 5 7 7-7 7"/>`,
+		"expand":   `<path d="m5 9 7 7 7-7"/>`,
 		"plus":     `<path d="M12 4v16M4 12h16"/>`,
 		"board":    `<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 10h18M9 10v10"/>`,
 		"more":     `<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>`,
