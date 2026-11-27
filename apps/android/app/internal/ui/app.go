@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gioui.org/app"
 	"gioui.org/font"
 	"gioui.org/font/opentype"
 	"gioui.org/io/clipboard"
@@ -77,14 +76,14 @@ type Route struct {
 }
 
 type invalidator interface{ Invalidate() }
-type systemBarColorSetter interface{ SetSystemBarColor(color.NRGBA) }
 
 type App struct {
-	window  invalidator
-	version string
-	theme   *material.Theme
-	palette appearance.Palette
-	icons   map[string]*widget.Icon
+	window     invalidator
+	version    string
+	theme      *material.Theme
+	palette    appearance.Palette
+	icons      map[string]*widget.Icon
+	systemBars systemBarColors
 
 	updates chan func()
 	ctx     context.Context
@@ -309,15 +308,8 @@ func New(window invalidator) (*App, error) {
 		}
 		a.icons[name] = icon
 	}
+	a.syncSystemBars(a.backgroundBars())
 	return a, nil
-}
-
-// layoutWithFrameInsets mirrors the production frame contract for deterministic
-// tests. The Android entry point still owns the real op list and calls
-// app.NewContext directly for every FrameEvent.
-func layoutWithFrameInsets(event app.FrameEvent) layout.Context {
-	var ops op.Ops
-	return app.NewContext(&ops, event)
 }
 
 func (a *App) SetVersion(v string) { a.version = v }
@@ -912,9 +904,6 @@ func (a *App) applyTheme() {
 			a.dark = dark
 			a.colorScheme = schemeID
 			a.setPalette(scheme, dark)
-			if setter, ok := a.window.(systemBarColorSetter); ok {
-				setter.SetSystemBarColor(a.palette.Background)
-			}
 		}
 	}
 }
@@ -948,14 +937,19 @@ func (a *App) syncPageState() {
 	}
 }
 
-func (a *App) Layout(gtx layout.Context) (dims layout.Dimensions) {
+func (a *App) Layout(gtx layout.Context) layout.Dimensions {
+	dims, _ := a.layout(gtx)
+	return dims
+}
+
+func (a *App) layout(gtx layout.Context) (dims layout.Dimensions, bars systemBarColors) {
 	defer func() {
 		if r := recover(); r != nil {
 			// Draw the recovery screen on a clean frame: the ops of the
 			// panicking frame can be partially clipped or unbalanced.
 			a.renderPanic = fmt.Sprintf("%v", r)
 			a.window.Invalidate()
-			dims = layout.Dimensions{}
+			dims, bars = layout.Dimensions{}, systemBarColors{}
 		}
 	}()
 	a.drain()
@@ -975,8 +969,9 @@ func (a *App) Layout(gtx layout.Context) (dims layout.Dimensions) {
 		a.syncPageState()
 		a.applyHomeSnapshotAfterLayout()
 	}
+	bars = a.backgroundBars()
 	if a.renderPanic != "" {
-		return a.recoveryPage(gtx)
+		return a.recoveryPage(gtx), bars
 	}
 	a.handleSystemBack(gtx)
 	// The window supplies exact constraints; children must not inherit the
@@ -985,17 +980,18 @@ func (a *App) Layout(gtx layout.Context) (dims layout.Dimensions) {
 	gtx.Constraints.Min = image.Point{}
 	paint.Fill(gtx.Ops, a.theme.Bg)
 	if a.initErr != "" {
-		return a.errorPage(gtx)
+		return a.errorPage(gtx), bars
 	}
 	if !a.ready {
-		return a.loadingPage(gtx, "正在启动客户端…")
+		return a.loadingPage(gtx, "正在启动客户端…"), bars
 	}
 	if a.imageViewer != "" {
-		return a.imageViewerLayout(gtx)
+		return a.imageViewerLayout(gtx), systemBarColors{status: imageViewerBackdrop, navigation: imageViewerBackdrop}
 	}
 	if len(a.stack) == 0 {
 		a.stack = []Route{{Page: PageLogin}}
 	}
+	bars.status = a.palette.Surface
 	bodyDims := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(a.topBar),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1018,7 +1014,11 @@ func (a *App) Layout(gtx layout.Context) (dims layout.Dimensions) {
 			if !showsBottomNav(a.current()) && !a.hasReadingSplit(gtx) {
 				return layout.Dimensions{}
 			}
-			return a.bottomNav(gtx)
+			dims := a.bottomNav(gtx)
+			if dims.Size.Y > 0 {
+				bars.navigation = a.palette.Surface
+			}
+			return dims
 		}),
 	)
 	if a.confirmation != nil {
@@ -1028,7 +1028,7 @@ func (a *App) Layout(gtx layout.Context) (dims layout.Dimensions) {
 	// ends; otherwise a swipe during the first loading moment reaches Android
 	// with no handler and finishes the activity.
 	a.handleSystemBack(gtx)
-	return bodyDims
+	return bodyDims, bars
 }
 
 // layoutPageBody uses the safe viewport supplied by app.NewContext, before

@@ -2,7 +2,6 @@ package ui
 
 import (
 	"image"
-	"image/color"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,36 +15,9 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
-	"github.com/VeinsureLee/BYR-Client/core/appearance"
 	"github.com/VeinsureLee/BYR-Client/core/application"
 	"github.com/VeinsureLee/BYR-Client/core/forum"
 )
-
-type recordingSystemBarWindow struct{ colors []color.NRGBA }
-
-func (*recordingSystemBarWindow) Invalidate()                       {}
-func (w *recordingSystemBarWindow) SetSystemBarColor(c color.NRGBA) { w.colors = append(w.colors, c) }
-
-func TestSystemBarsFollowLightAndDarkTheme(t *testing.T) {
-	a := previewAppWithCore(t)
-	defer a.Close()
-	window := &recordingSystemBarWindow{}
-	a.window = window
-	scheme := string(appearance.NailongYellow)
-	if err := a.core.UpdatePreferences(t.Context(), application.PreferencePatch{ColorScheme: &scheme}); err != nil {
-		t.Fatal(err)
-	}
-	setThemePreferenceForTest(t, a, 2)
-	a.applyTheme()
-	if len(window.colors) != 1 || window.colors[0] != appearance.Resolve(appearance.NailongYellow, true).Background {
-		t.Fatalf("dark system bar colors = %+v, want dark surface %v", window.colors, a.palette.Background)
-	}
-	setThemePreferenceForTest(t, a, 1)
-	a.applyTheme()
-	if len(window.colors) != 2 || window.colors[1] != appearance.Resolve(appearance.NailongYellow, false).Background {
-		t.Fatalf("light system bar colors = %+v, want light surface %v", window.colors, a.palette.Background)
-	}
-}
 
 func parityServer(t *testing.T) *httptest.Server {
 	t.Helper()

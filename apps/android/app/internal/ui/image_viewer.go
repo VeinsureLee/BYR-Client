@@ -73,6 +73,8 @@ func (a *App) zoomImage(factor float32) {
 	}
 }
 
+var imageViewerBackdrop = color.NRGBA{R: 0x08, G: 0x0C, B: 0x14, A: 0xFF}
+
 func (a *App) imageViewerPage(gtx layout.Context) layout.Dimensions {
 	return a.imageViewerLayout(gtx)
 }
@@ -84,7 +86,7 @@ func (a *App) imageViewerLayout(gtx layout.Context) layout.Dimensions {
 	return layout.Stack{}.Layout(gtx,
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 			size := image.Pt(gtx.Constraints.Max.X, gtx.Constraints.Max.Y)
-			paint.Fill(gtx.Ops, color.NRGBA{R: 0x08, G: 0x0C, B: 0x14, A: 0xF5})
+			paint.Fill(gtx.Ops, imageViewerBackdrop)
 			return layout.Dimensions{Size: size}
 		}),
 		layout.Stacked(func(gtx layout.Context) layout.Dimensions {

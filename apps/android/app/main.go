@@ -18,8 +18,8 @@ var version = "0.6.3"
 
 type appWindow struct{ *app.Window }
 
-func (w appWindow) SetSystemBarColor(c color.NRGBA) {
-	w.Option(app.StatusColor(c), app.NavigationColor(c))
+func (w appWindow) SetSystemBarColors(status, navigation color.NRGBA) {
+	w.Option(app.StatusColor(status), app.NavigationColor(platform.NavigationBarColor(navigation)))
 }
 
 func (appWindow) SaveImage(ctx context.Context, name string, data []byte) (string, error) {
@@ -30,10 +30,6 @@ func main() {
 	go func() {
 		window := new(app.Window)
 		window.Option(app.Title("BYR Client"))
-		// Keep system bars on the same surfaces as the Gio shell. Insets still
-		// come exclusively from app.NewContext; these options do not add space.
-		window.Option(app.StatusColor(color.NRGBA{R: 0xF6, G: 0xF7, B: 0xF9, A: 0xFF}))
-		window.Option(app.NavigationColor(color.NRGBA{R: 0xF6, G: 0xF7, B: 0xF9, A: 0xFF}))
 		// The client is designed for phone screens; keep the activity portrait
 		// so it never renders as a stretched desktop-style landscape page.
 		window.Option(app.PortraitOrientation.Option())
@@ -61,9 +57,8 @@ func main() {
 					window.Invalidate()
 				}
 			case app.FrameEvent:
-				context := app.NewContext(&operations, event)
-				view.Layout(context)
-				event.Frame(context.Ops)
+				view.LayoutFrame(&operations, event)
+				event.Frame(&operations)
 			}
 		}
 	}()
