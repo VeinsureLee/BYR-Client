@@ -41,14 +41,6 @@ func (a *App) hintColor() color.NRGBA {
 	return a.palette.TextFaint
 }
 
-func (a *App) iconTarget(gtx layout.Context, name string) layout.Dimensions {
-	px := gtx.Dp(unit.Dp(24))
-	gtx.Constraints = layout.Exact(image.Pt(px, px))
-	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return a.drawIcon(gtx, name, 22, a.theme.Fg)
-	})
-}
-
 func (a *App) drawIcon(gtx layout.Context, name string, size unit.Dp, fg color.NRGBA) layout.Dimensions {
 	px := gtx.Dp(size)
 	gtx.Constraints = layout.Exact(image.Pt(px, px))
@@ -75,18 +67,17 @@ func (a *App) iconButtonLabel(gtx layout.Context, key, name, label string) (layo
 		active := btn.Pressed() || a.actionPulseActive(key, time.Now())
 		semantic.Button.Add(gtx.Ops)
 		semantic.LabelOp(label).Add(gtx.Ops)
-		return layout.Stack{}.Layout(gtx,
-			layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-				size := gtx.Dp(unit.Dp(iconButtonSizeDp))
-				bg := a.palette.SurfaceHover
-				if active {
-					bg = pressedSurface(bg)
-				}
-				paint.FillShape(gtx.Ops, bg, clip.RRect{Rect: image.Rect(0, 0, size, size), NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
-				return layout.Dimensions{Size: image.Pt(size, size)}
-			}),
-			layout.Stacked(func(gtx layout.Context) layout.Dimensions { return a.iconTarget(gtx, name) }),
-		)
+		px := gtx.Dp(iconButtonSizeDp)
+		size := image.Pt(px, px)
+		bg := a.palette.SurfaceHover
+		if active {
+			bg = pressedSurface(bg)
+		}
+		paint.FillShape(gtx.Ops, bg, clip.RRect{Rect: image.Rectangle{Max: size}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
+		gtx.Constraints = layout.Exact(size)
+		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return a.drawIcon(gtx, name, 22, a.theme.Fg)
+		})
 	})
 	return dims, clicked
 }
@@ -361,12 +352,21 @@ func (a *App) paintButtonFocus(gtx layout.Context, btn *widget.Clickable, size i
 // Nailong's light fills the same outline and state colors as the primary ones.
 func (a *App) compactButton(gtx layout.Context, btn *widget.Clickable, label string) layout.Dimensions {
 	b := material.Button(a.theme, btn, label)
+	content := func(gtx layout.Context, fg color.NRGBA) layout.Dimensions {
+		l := material.Label(a.theme, b.TextSize, label)
+		l.Color, l.Font, l.Alignment = fg, b.Font, text.Middle
+		return b.Inset.Layout(gtx, l.Layout)
+	}
 	if a.palette.AccentBorder.A == 0 {
-		return b.Layout(gtx)
+		return material.ButtonLayout(a.theme, btn).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			semantic.LabelOp(label).Add(gtx.Ops)
+			return content(gtx, b.Color)
+		})
 	}
 	radius := gtx.Dp(b.CornerRadius)
 	dims := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		semantic.Button.Add(gtx.Ops)
+		semantic.LabelOp(label).Add(gtx.Ops)
 		bg, fg := a.filledButtonColors(btn, gtx.Enabled())
 		minSize := gtx.Constraints.Min
 		return layout.Background{}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -375,9 +375,7 @@ func (a *App) compactButton(gtx layout.Context, btn *widget.Clickable, label str
 		}, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min = minSize
 			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				l := material.Label(a.theme, b.TextSize, label)
-				l.Color, l.Font, l.Alignment = fg, b.Font, text.Middle
-				return b.Inset.Layout(gtx, l.Layout)
+				return content(gtx, fg)
 			})
 		})
 	})
@@ -496,6 +494,17 @@ func (a *App) tile(gtx layout.Context, selected bool, content layout.Widget) lay
 
 // articleTile is the shared thread row used by boards, timelines and search.
 func (a *App) articleTile(gtx layout.Context, key string, v forum.Article, fallbackBoard string) layout.Dimensions {
+	return a.articleRow(gtx, key, v, fallbackBoard, articleRowOptions{openThread: a.openThread, openUser: a.openUser})
+}
+
+type articleRowOptions struct {
+	trailing   unit.Dp
+	selected   bool
+	openThread func(board, id string)
+	openUser   func(user string)
+}
+
+func (a *App) articleRow(gtx layout.Context, key string, v forum.Article, fallbackBoard string, opts articleRowOptions) layout.Dimensions {
 	board := v.Board
 	if board == "" {
 		board = fallbackBoard
@@ -505,7 +514,10 @@ func (a *App) articleTile(gtx layout.Context, key string, v forum.Article, fallb
 		title = "无标题"
 	}
 	author := v.Author.DisplayName()
-	meta := board
+	meta := ""
+	if board != fallbackBoard {
+		meta += " · " + board
+	}
 	if v.ReplyCount > 0 {
 		meta += " · " + itoa(int(v.ReplyCount)) + " 回复"
 	}
@@ -513,7 +525,7 @@ func (a *App) articleTile(gtx layout.Context, key string, v forum.Article, fallb
 		meta += " · " + t
 	}
 	return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return a.card(gtx, func(gtx layout.Context) layout.Dimensions {
+		return a.cardWithTrailingInset(gtx, opts.trailing, opts.selected, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					avatar := func(gtx layout.Context) layout.Dimensions {
@@ -526,7 +538,7 @@ func (a *App) articleTile(gtx layout.Context, key string, v forum.Article, fallb
 					clicked := btn.Clicked(gtx)
 					dims := btn.Layout(gtx, avatar)
 					if clicked {
-						a.openUser(string(v.Author.ID))
+						opts.openUser(string(v.Author.ID))
 					}
 					return dims
 				}),
@@ -537,6 +549,9 @@ func (a *App) articleTile(gtx layout.Context, key string, v forum.Article, fallb
 							btn := a.click("article:" + key + ":" + string(v.ID))
 							clicked := btn.Clicked(gtx)
 							dims := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								semantic.Button.Add(gtx.Ops)
+								semantic.LabelOp(title).Add(gtx.Ops)
+								semantic.SelectedOp(opts.selected).Add(gtx.Ops)
 								return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 									layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 										return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
@@ -556,12 +571,15 @@ func (a *App) articleTile(gtx layout.Context, key string, v forum.Article, fallb
 										)
 									}),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										if opts.selected {
+											return a.drawIcon(gtx, "check", 16, a.palette.AccentInk)
+										}
 										return a.drawIcon(gtx, "next", 16, a.palette.TextMuted)
 									}),
 								)
 							})
 							if clicked {
-								a.openThread(board, threadID(v))
+								opts.openThread(board, threadID(v))
 							}
 							return dims
 						}),
@@ -569,7 +587,7 @@ func (a *App) articleTile(gtx layout.Context, key string, v forum.Article, fallb
 							return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									name := func(gtx layout.Context) layout.Dimensions {
-										l := material.Label(a.theme, unit.Sp(11), author)
+										l := material.Label(a.theme, unit.Sp(12), author)
 										l.Color = a.palette.TextMuted
 										l.MaxLines = 1
 										return l.Layout(gtx)
@@ -581,7 +599,7 @@ func (a *App) articleTile(gtx layout.Context, key string, v forum.Article, fallb
 									clicked := btn.Clicked(gtx)
 									dims := btn.Layout(gtx, name)
 									if clicked {
-										a.openUser(string(v.Author.ID))
+										opts.openUser(string(v.Author.ID))
 									}
 									return dims
 								}),
@@ -589,9 +607,10 @@ func (a *App) articleTile(gtx layout.Context, key string, v forum.Article, fallb
 									if meta == "" {
 										return layout.Dimensions{}
 									}
-									l := material.Label(a.theme, unit.Sp(11), " · "+meta)
+									l := material.Label(a.theme, unit.Sp(12), meta)
 									l.Color = a.palette.TextMuted
 									l.MaxLines = 1
+									l.Truncator = "…"
 									return l.Layout(gtx)
 								}),
 							)
