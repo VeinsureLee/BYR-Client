@@ -1270,8 +1270,8 @@ func (a *App) postCard(gtx layout.Context, index int, v forum.Article) layout.Di
 	if body == "" {
 		body = "(无内容)"
 	}
-	return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return a.card(gtx, func(gtx layout.Context) layout.Dimensions {
+	return a.threadFloorSurface(gtx, index > 0, func(gtx layout.Context) layout.Dimensions {
+		return layout.UniformInset(threadFloorInset).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
@@ -1448,6 +1448,23 @@ func (a *App) postCard(gtx layout.Context, index int, v forum.Article) layout.Di
 			)
 		})
 	})
+}
+
+const threadFloorInset unit.Dp = 14
+
+// Adjacent floor rows share a flat surface. Paint the inset divider inside the
+// following row so it doesn't add list items or change the floor anchor keys.
+func (a *App) threadFloorSurface(gtx layout.Context, divider bool, content layout.Widget) layout.Dimensions {
+	gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	return layout.Background{}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		size := gtx.Constraints.Min
+		paint.FillShape(gtx.Ops, a.palette.Surface, clip.Rect(image.Rectangle{Max: size}).Op())
+		inset := gtx.Dp(threadFloorInset)
+		if divider && size.Y > 0 && size.X > 2*inset {
+			paint.FillShape(gtx.Ops, a.palette.Border, clip.Rect(image.Rect(inset, 0, size.X-inset, 1)).Op())
+		}
+		return layout.Dimensions{Size: size}
+	}, content)
 }
 
 func (a *App) threadBoard() string {
