@@ -354,6 +354,11 @@ func TestCaptureMigratedScreens(t *testing.T) {
 	h.click("Go 讨论 · Go")
 	h.click("测试主题")
 	capture("thread")
+	for _, width := range []int{1031, 1032, 1100, 1440} {
+		h.view.SetSize(width, 760)
+		capture(fmt.Sprintf("reading-%d", width))
+	}
+	h.view.SetSize(1200, 900)
 	h.goTo(Route{Page: "search"})
 	h.typeIn("搜索关键词", "北邮")
 	h.click("开始搜索")

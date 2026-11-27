@@ -12,7 +12,17 @@ const (
 	formMax         float32 = 640
 	loginMax        float32 = 440
 	readingMax      float32 = 760
+	readingGap      float32 = 24
+	readingPaneMin  float32 = 480
 )
+
+func (a *App) splitPaneWidth() float32 {
+	pane := (a.workspaceWidth(workspaceMax) - readingGap) / 2
+	if pane < readingPaneMin*max(1, a.fontScale) {
+		return 0
+	}
+	return pane
+}
 
 // Context.Size is already in MyGo's effective content DIPs, including zoom.
 func (a *App) workspaceWidth(limit float32) float32 {
@@ -44,19 +54,40 @@ func navigationGroup(page Page) Page {
 	return page
 }
 
+func (a *App) pageLayout(page Page) (width, paneWidth float32, origin *boardReading) {
+	width = a.workspaceWidth(pageWidthLimit(page))
+	if page == "thread" {
+		origin = a.threadBoardOrigin()
+		if origin != nil && !origin.focusMode {
+			paneWidth = a.splitPaneWidth()
+			if paneWidth > 0 {
+				width = a.workspaceWidth(workspaceMax)
+			}
+		}
+	}
+	return
+}
+
 func (a *App) shell(c *ui.Context) {
 	authenticated := a.Core.SessionInfo().Authenticated
-	page := a.route.Page
-	if !authenticated && page != "accounts" {
-		page = "login"
-	}
-	width := a.workspaceWidth(pageWidthLimit(page))
 	ui.Column(c).Fill().Children(func() {
 		if authenticated {
 			a.navigationView(c)
 			ui.Divider(c)
-			a.pageHeader(c, width)
+			width, _, origin := a.pageLayout(a.route.Page)
+			a.pageHeader(c, width, origin)
 			ui.Divider(c)
+		}
+		// Header controls can navigate or toggle focus during the build. Use
+		// the resulting route for the body, not the one that drew the header.
+		page := a.route.Page
+		if !authenticated && page != "accounts" {
+			page = "login"
+		}
+		width, paneWidth, origin := a.pageLayout(page)
+		if authenticated && (page == "board" || page == "thread") {
+			a.readingWorkspace(c, page, width, paneWidth, origin)
+			return
 		}
 		ui.Column(c.Key("page-"+string(page))).Grow(1).Width(width).AlignSelf(ui.Center).
 			MinHeight(0).Padding(16, 0).Gap(14).Children(func() {
@@ -69,35 +100,78 @@ func (a *App) shell(c *ui.Context) {
 				}
 				return
 			}
-			if a.pageError != "" {
-				a.pageErrorView(c)
-				return
-			}
-			if a.pageLoading && !a.hasLoadedThreadContent() {
-				ui.Column(c).Fill().Center().Gap(16).Children(func() {
-					ui.Spinner(c).Size(26, 26)
-					ui.Text(c, a.message).TextColor(c.Theme().TextMuted)
-				})
-				return
-			}
-			a.page(c)
-			if a.route.Page == "thread" {
-				if a.hasLoadedThreadContent() {
-					a.threadFeedbackSlot(c)
-				}
-			} else if a.message != "" || a.historyNotice != "" {
-				ui.Box(c).Absolute().Bottom(56).Left(0).Right(0).Children(func() { a.statusView(c) })
+			if !a.showPageReadFeedback(c) {
+				a.page(c)
+				a.pageStatusOverlay(c)
 			}
 		})
 	})
 }
 
-func (a *App) pageHeader(c *ui.Context, width float32) {
+func (a *App) readingWorkspace(c *ui.Context, page Page, width, paneWidth float32, from *boardReading) {
+	// Keep both pane keys under the same parent in split and single mode.
+	// The left list keeps its virtual-list state and row identity on Back.
+	ui.Row(c.Key("reading-workspace")).Width(width).AlignSelf(ui.Center).Grow(1).MinHeight(0).
+		Gap(readingGap).Children(func() {
+		if page == "board" || paneWidth > 0 {
+			boardWidth := width
+			if paneWidth > 0 {
+				boardWidth = paneWidth
+			}
+			ui.Column(c.Key("board-pane")).Width(boardWidth).MinWidth(0).FillHeight().Padding(16, 0).Gap(14).Children(func() {
+				if paneWidth > 0 {
+					a.boardView(c, from.route, from.board, boardWidth, true)
+				} else if !a.showPageReadFeedback(c) {
+					a.boardView(c, a.route, a.board, boardWidth, false)
+					a.pageStatusOverlay(c)
+				}
+			})
+		}
+		if page == "thread" {
+			threadWidth := width
+			if paneWidth > 0 {
+				threadWidth = paneWidth
+			}
+			ui.Column(c.Key("thread-pane")).Width(threadWidth).MinWidth(0).FillHeight().Padding(16, 0).Gap(14).Children(func() {
+				if !a.showPageReadFeedback(c) {
+					a.threadView(c, threadWidth)
+					if a.hasLoadedThreadContent() {
+						a.threadFeedbackSlot(c)
+					}
+				}
+			})
+		}
+	})
+}
+
+func (a *App) showPageReadFeedback(c *ui.Context) bool {
+	if a.pageError != "" {
+		a.pageErrorView(c)
+		return true
+	}
+	if a.pageLoading && !a.hasLoadedThreadContent() {
+		ui.Column(c).Fill().Center().Gap(16).Children(func() {
+			ui.Spinner(c).Size(26, 26)
+			ui.Text(c, a.message).TextColor(c.Theme().TextMuted)
+		})
+		return true
+	}
+	return false
+}
+
+func (a *App) pageStatusOverlay(c *ui.Context) {
+	if a.message != "" || a.historyNotice != "" {
+		ui.Box(c).Absolute().Bottom(56).Left(0).Right(0).Children(func() { a.statusView(c) })
+	}
+}
+
+func (a *App) pageHeader(c *ui.Context, width float32, from *boardReading) {
 	ui.Row(c.Key("page-header")).FillWidth().Justify(ui.Center).Background(c.Theme().Surface).Children(func() {
 		ui.Row(c).Width(width).Padding(8, 0).Gap(10).AlignItems(ui.Center).Children(func() {
 			if len(a.back) > 0 {
 				if control(c, "返回", "back", quiet).Disabled(a.busy && !a.pageLoading).Clicked() {
 					a.goBack()
+					c.Invalidate()
 				}
 			}
 			if a.route.Page == "home" {
@@ -107,6 +181,16 @@ func (a *App) pageHeader(c *ui.Context, width float32) {
 					ui.Text(c, "北邮人论坛  /  "+a.breadcrumb()).FontSize(a.textSize(c, 11)).TextColor(c.Theme().TextMuted).SingleLine()
 					ui.Text(c, a.title()).FontSize(a.textSize(c, 20)).FontWeight(600).MaxLines(1).Ellipsis("…")
 				})
+			}
+			if from != nil && from == a.threadBoardOrigin() && a.splitPaneWidth() > 0 {
+				label := "专注阅读"
+				if from.focusMode {
+					label = "返回双栏"
+				}
+				if control(c.Key("reading-mode"), label, "board", quiet).Clicked() {
+					from.focusMode = !from.focusMode
+					c.Invalidate()
+				}
 			}
 			if a.route.Page != "compose" && a.route.Page != "mail-compose" {
 				a.action(c, "刷新", "refresh", quiet, a.refreshCurrent)

@@ -173,7 +173,7 @@ func (a *App) commitImages() {
 	}
 }
 
-func (a *App) bodyPartsView(c *ui.Context, parts []content.Part) {
+func (a *App) bodyPartsView(c *ui.Context, parts []content.Part, width float32) {
 	var spans []ui.Span
 	flush := func() {
 		if len(spans) > 0 {
@@ -198,7 +198,7 @@ func (a *App) bodyPartsView(c *ui.Context, parts []content.Part) {
 			a.image(c, "emoji:"+p.URL, 24, 24, false)
 		case content.Image:
 			flush()
-			a.inlineImage(c, p.URL, p.FullURL)
+			a.inlineImage(c, p.URL, p.FullURL, width)
 		case content.File:
 			flush()
 			full := p.FullURL
@@ -222,8 +222,9 @@ func (a *App) bodyPartsView(c *ui.Context, parts []content.Part) {
 
 // inlineImage reserves a fixed box before decoding and keeps that box for the
 // final image, so loading a picture never changes the height of its floor.
-func (a *App) inlineImage(c *ui.Context, raw, full string) {
-	const boxWidth, boxHeight = float32(520), float32(300)
+func (a *App) inlineImage(c *ui.Context, raw, full string, width float32) {
+	const boxHeight float32 = 300
+	boxWidth := min(width, 520)
 	ui.Column(c).FillWidth().Height(boxHeight).Center().Gap(6).
 		Background(c.Theme().Background).Radius(12).Children(func() {
 		e := a.images[raw]
@@ -232,13 +233,13 @@ func (a *App) inlineImage(c *ui.Context, raw, full string) {
 			return
 		}
 		scale := min(boxWidth/e.w, boxHeight/e.h)
-		width, height := e.w*scale, e.h*scale
+		imageWidth, height := e.w*scale, e.h*scale
 		var element ui.Element
 		if e.player != nil {
 			a.showPlayer(e)
-			element = ui.Video(c, e.player).Size(width, height)
+			element = ui.Video(c, e.player).Size(imageWidth, height)
 		} else {
-			element = ui.Image(c, e.source).Size(width, height)
+			element = ui.Image(c, e.source).Size(imageWidth, height)
 		}
 		if element.Clicked() {
 			a.imageView = imageViewerURL(raw, full)

@@ -66,30 +66,106 @@ func (a *App) boardRow(c *ui.Context, b forum.Board) {
 		})
 	})
 }
-func (a *App) boardView(c *ui.Context) {
-	title := a.board.Description
+
+// boardReading owns the one source list for the active board-reading flow.
+// depth is the index of that board in the existing back stack (or its length
+// once Back has returned to the board).
+type boardReading struct {
+	route        Route
+	board        forum.Board
+	generation   uint64
+	depth        int
+	selected     string
+	focusMode    bool
+	restoreFocus bool
+}
+
+func (a *App) checkBoardReadingSession() {
+	generation := a.Core.SessionInfo().Generation
+	if from := a.boardReading; from != nil && from.generation != generation {
+		key := routeArticleListKey(from.route)
+		delete(a.listStates, key)
+		delete(a.pinnedExpanded, key)
+		a.boardReading = nil
+	}
+	if a.boardLoadedRoute.Page == "board" && a.boardLoadedGeneration != generation {
+		a.board = forum.Board{}
+		a.boardLoadedRoute = Route{}
+	}
+}
+
+func (a *App) threadBoardOrigin() *boardReading {
+	if from := a.boardReading; from != nil && a.route.Page == "thread" &&
+		len(a.back) == from.depth+1 && a.back[from.depth] == from.route {
+		return from
+	}
+	return nil
+}
+
+func boardArticleKey(v forum.Article) string {
+	return v.Board + "\x00" + string(v.ID)
+}
+
+func (a *App) openBoardArticle(source Route, v forum.Article) {
+	a.checkBoardReadingSession()
+	if threadID(v) == "" {
+		return
+	}
+	r := Route{Page: "thread", Name: boardOf(v, source.Name), ID: threadID(v)}
+	if from := a.threadBoardOrigin(); from != nil && from.route == source {
+		if from.selected != boardArticleKey(v) && a.prepareNavigation() {
+			from.selected = boardArticleKey(v)
+			a.enterRoute(r) // Replace the right pane without adding a Back step.
+		}
+		return
+	}
+	if a.route != source || a.busy {
+		return
+	}
+	if a.boardLoadedRoute != source {
+		a.openArticle(v)
+		return
+	}
+	from := &boardReading{route: source, board: a.board, generation: a.boardLoadedGeneration,
+		depth: len(a.back), selected: boardArticleKey(v)}
+	if a.navigate(r, true) {
+		a.boardReading = from
+	}
+}
+
+func (a *App) boardView(c *ui.Context, r Route, board forum.Board, width float32, inSplit bool) {
+	title := board.Description
 	if title == "" {
-		title = a.route.Name
+		title = r.Name
+	}
+	if inSplit {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, title).Grow(1).MinWidth(0).FontSize(a.textSize(c, 18)).Bold().MaxLines(1).Ellipsis("…")
+			ui.Textf(c, "第 %d / %d 页", max(1, r.Number), max(1, int(board.Pagination.TotalPages))).
+				FontSize(a.textSize(c, 12)).TextColor(c.Theme().TextMuted).SingleLine().Shrink(0)
+		})
+		a.boardArticleList(c, r, board.Articles, false)
+		return
 	}
 	ui.Column(c).FillWidth().Padding(14).Gap(7).
 		Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(14).Children(func() {
 		ui.Row(c).FillWidth().Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 				ui.Text(c, title).FontSize(18).Bold().MaxLines(1).Ellipsis("…")
-				ui.Textf(c, "%s · 今日主题 %d · 今日发帖 %d · 在线 %d", a.route.Name,
-					a.board.ThreadsTodayCount, a.board.PostTodayCount, a.board.UserOnlineCount).
+				ui.Textf(c, "%s · 今日主题 %d · 今日发帖 %d · 在线 %d", r.Name,
+					board.ThreadsTodayCount, board.PostTodayCount, board.UserOnlineCount).
 					FontSize(12).TextColor(c.Theme().TextMuted)
 			})
 			a.action(c, "在此版发帖", "plus", filled, func() {
-				a.navigate(Route{Page: "compose", Name: a.route.Name}, true)
+				a.navigate(Route{Page: "compose", Name: r.Name}, true)
 			})
 			label := "收藏版面"
 			tone := quiet
-			if bool(a.board.IsFavorite) {
+			if bool(board.IsFavorite) {
 				label, tone = "已收藏版面", selected
 			}
 			a.action(c, label, "star", tone, func() {
-				b := a.board
+				b := board
 				a.run("更新版面收藏", func(ctx context.Context) (func(), error) {
 					_, err := a.Core.SetFavorite(ctx, b.Name, "0", !bool(b.IsFavorite))
 					return func() {
@@ -103,18 +179,19 @@ func (a *App) boardView(c *ui.Context) {
 				})
 			})
 		})
-		if len(a.board.Managers) > 0 {
-			names := make([]string, 0, len(a.board.Managers))
-			for _, m := range a.board.Managers {
+		if len(board.Managers) > 0 {
+			names := make([]string, 0, len(board.Managers))
+			for _, m := range board.Managers {
 				names = append(names, m.DisplayName())
 			}
 			ui.Text(c, "版主："+strings.Join(names, "、")).FontSize(12).TextColor(c.Theme().TextMuted)
 		}
 	})
-	a.articleList(c, a.board.Articles)
-	a.pager(c, a.board.Pagination, a.pageNumber)
+	a.boardArticleList(c, r, board.Articles, width >= 700*max(1, a.fontScale))
+	a.pagerAt(c, board.Pagination, r.Number, a.pageNumber)
 }
-func (a *App) boardArticleList(c *ui.Context, articles []forum.Article) {
+
+func (a *App) boardArticleList(c *ui.Context, r Route, articles []forum.Article, alignMetadata bool) {
 	if len(articles) == 0 {
 		a.emptyRequestState(c, "message", "暂无主题", "这里还没有可显示的主题，稍后刷新试试。")
 		return
@@ -129,7 +206,11 @@ func (a *App) boardArticleList(c *ui.Context, articles []forum.Article) {
 		}
 	}
 
-	key := a.articleListKey()
+	key := routeArticleListKey(r)
+	from := a.boardReading
+	if from != nil && (from.route != r || len(a.back) != from.depth && from != a.threadBoardOrigin()) {
+		from = nil
+	}
 	expanded := a.isPinnedExpanded(key)
 	rows := len(normal)
 	if len(pinned) > 0 {
@@ -147,19 +228,32 @@ func (a *App) boardArticleList(c *ui.Context, articles []forum.Article) {
 			i--
 			if expanded {
 				if i < len(pinned) {
-					v := pinned[i]
-					return string(v.Board) + "\x00" + string(v.ID)
+					return boardArticleKey(pinned[i])
 				}
 				i -= len(pinned)
 			}
 		}
 		if i >= 0 && i < len(normal) {
-			v := normal[i]
-			return string(v.Board) + "\x00" + string(v.ID)
+			return boardArticleKey(normal[i])
 		}
 		return i
 	}
-	ui.List(c.Key("articles-"+string(a.route.Page)+a.route.Name+strconv.Itoa(a.route.Number)), state, rows, func(i int) {
+	restoreFocus := from != nil && from.restoreFocus
+	focusRestored := false
+	first, last := 0, -1
+	if restoreFocus {
+		first, last = state.Visible()
+	}
+	row := func(i int, v forum.Article) {
+		active := from != nil && from.selected == boardArticleKey(v)
+		// Virtual lists also build off-screen rows. Don't focus a row that
+		// was outside the viewport when the user left the list.
+		focus := active && restoreFocus && i >= first && i <= last
+		a.boardArticleRow(c, r, v, active, focus, alignMetadata)
+		focusRestored = focusRestored || focus
+	}
+	list := ui.List(c.Key(key), state, rows, func(i int) {
+		index := i
 		if len(pinned) > 0 {
 			if i == 0 {
 				a.pinnedSummary(c, key, len(pinned))
@@ -168,14 +262,22 @@ func (a *App) boardArticleList(c *ui.Context, articles []forum.Article) {
 			i--
 			if expanded {
 				if i < len(pinned) {
-					a.articleRow(c, pinned[i])
+					row(index, pinned[i])
 					return
 				}
 				i -= len(pinned)
 			}
 		}
-		a.articleRow(c, normal[i])
-	}).Grow(1).FillWidth().Gap(8)
+		row(index, normal[i])
+	}).Label("主题列表").Grow(1).FillWidth().MinHeight(0).Gap(8).Focusable()
+	if restoreFocus && !focusRestored {
+		// If the selected row was scrolled out of view, keep the saved
+		// position and return focus to the list itself instead.
+		list.Focus(ui.FocusOptions{PreventScroll: true})
+	}
+	if from != nil {
+		from.restoreFocus = false
+	}
 }
 
 func (a *App) pinnedSummary(c *ui.Context, key listKey, count int) {
@@ -185,11 +287,66 @@ func (a *App) pinnedSummary(c *ui.Context, key listKey, count int) {
 		icon, tone = "down", selected
 	}
 	label := fmt.Sprintf("置顶主题 · %d", count)
-	e := control(c, label, icon, tone).Disabled(a.busy)
+	e := control(c, label, icon, tone).Disabled(a.busy && !a.pageLoading)
 	if e.Clicked() {
 		a.setPinnedExpanded(key, !expanded)
 		c.Invalidate()
 	}
+}
+
+func (a *App) boardArticleRow(c *ui.Context, r Route, v forum.Article, active, restoreFocus, alignMetadata bool) {
+	t := c.Theme()
+	title := v.Title
+	if title == "" {
+		title = "无标题"
+	}
+	e := ui.ButtonBase(c.Key(boardArticleKey(v))).Label(title).Column().FillWidth().
+		AlignItems(ui.Start).Padding(12, 14).Gap(4).Radius(12).Selected(active).
+		Disabled(a.busy && !a.pageLoading)
+	bg, border := t.Surface, t.Border
+	if active {
+		bg, border = accentSurface(c), t.Accent
+	} else if e.Hovered() {
+		bg = t.SurfaceHover
+	}
+	e.Background(bg).Border(1, border).TextColor(t.Text)
+	e.Children(func() {
+		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
+				if bool(v.IsTop) {
+					badge(c, "置顶", t.Warning)
+				}
+				ui.Text(c, title).Grow(1).MinWidth(0).Bold().MaxLines(2).Ellipsis("…")
+				if active {
+					badge(c, "已选", t.Accent)
+				}
+			})
+			if alignMetadata {
+				scale := max(1, a.fontScale)
+				a.boardArticleMeta(c, v.Author.DisplayName()).Width(136 * scale).Shrink(0)
+				a.boardArticleMeta(c, fmt.Sprintf("%d 回复", v.ReplyCount)).Width(96 * scale).Shrink(0)
+				a.boardArticleMeta(c, formatTime(v.PostTime)).Width(146 * scale).Shrink(0)
+			}
+		})
+		if !alignMetadata {
+			meta := []string{v.Author.DisplayName(), fmt.Sprintf("%d 回复", v.ReplyCount)}
+			if posted := formatTime(v.PostTime); posted != "" {
+				meta = append(meta, posted)
+			}
+			a.boardArticleMeta(c, strings.Join(meta, " · ")).FillWidth()
+		}
+	})
+	if restoreFocus {
+		e.Focus(ui.FocusOptions{PreventScroll: true})
+	}
+	if e.Clicked() {
+		a.openBoardArticle(r, v)
+	}
+}
+
+func (a *App) boardArticleMeta(c *ui.Context, label string) ui.Element {
+	return ui.Text(c, label).MinWidth(0).FontSize(a.textSize(c, 12)).
+		TextColor(c.Theme().TextMuted).MaxLines(1).Ellipsis("…")
 }
 
 func (a *App) articleRow(c *ui.Context, v forum.Article) {
@@ -232,10 +389,6 @@ func (a *App) articleRow(c *ui.Context, v forum.Article) {
 }
 
 func (a *App) articleList(c *ui.Context, articles []forum.Article) {
-	if a.route.Page == "board" {
-		a.boardArticleList(c, articles)
-		return
-	}
 	if len(articles) == 0 {
 		a.emptyRequestState(c, "message", "暂无主题", "这里还没有可显示的主题，稍后刷新试试。")
 		return
