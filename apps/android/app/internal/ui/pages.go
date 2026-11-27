@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gioui.org/font"
+	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -745,6 +746,14 @@ func (a *App) boardPage(gtx layout.Context) layout.Dimensions {
 	if a.board.Name == "" && a.busy {
 		return a.pendingPage(gtx, "正在加载版面…")
 	}
+	route := a.current()
+	state := a.mobileList(listKey{Page: PageBoard, Name: route.Name, Sub: route.Sub, Number: max(1, route.Number)})
+	list := material.List(a.theme, state)
+	list.AnchorStrategy = material.Overlay
+	// Keep the card surfaces aligned with the header, while leaving the
+	// scrollbar's track clear of row text, arrows and tap targets. Reserve
+	// the same inside space even when the list fits and no track is drawn.
+	trailing := list.Width()
 	var pinned, normal []forum.Article
 	for _, article := range a.board.Articles {
 		if bool(article.IsTop) {
@@ -753,144 +762,121 @@ func (a *App) boardPage(gtx layout.Context) layout.Dimensions {
 			normal = append(normal, article)
 		}
 	}
-	rows := make([]layout.Widget, 0, len(a.board.Articles)+1)
-	if len(pinned) > 0 {
-		rows = append(rows, a.pinnedGroupCard(len(pinned)))
-		if a.boardPinnedExpanded(a.current()) {
-			for _, article := range pinned {
-				article := article
-				rows = append(rows, func(gtx layout.Context) layout.Dimensions {
-					return a.articleCard(gtx, "board:"+a.current().Name, article, a.current().Name)
-				})
-			}
-		}
+	showPinned := a.boardPinnedExpanded(route)
+	if !showPinned {
+		pinned = pinned[:0]
 	}
-	for _, article := range normal {
-		article := article
-		rows = append(rows, func(gtx layout.Context) layout.Dimensions {
-			return a.articleCard(gtx, "board:"+a.current().Name, article, a.current().Name)
-		})
+	pinnedCount := len(a.board.Articles) - len(normal)
+	rows := len(pinned) + len(normal)
+	if pinnedCount > 0 {
+		rows++
 	}
-	route := a.current()
-	state := a.mobileList(listKey{Page: PageBoard, Name: route.Name, Sub: route.Sub, Number: max(1, route.Number)})
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return a.boardHeader(gtx)
-		}),
+		layout.Rigid(a.boardHeader),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			if len(rows) == 0 {
+			if rows == 0 {
 				return a.emptyOrPending(gtx, "暂无主题")
 			}
-			return material.List(a.theme, state).Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
-				return rows[i](gtx)
+			return list.Layout(gtx, rows, func(gtx layout.Context, i int) layout.Dimensions {
+				if pinnedCount > 0 {
+					if i == 0 {
+						return a.pinnedGroupCard(gtx, pinnedCount, showPinned, trailing)
+					}
+					i--
+				}
+				var article forum.Article
+				if i < len(pinned) {
+					article = pinned[i]
+				} else {
+					article = normal[i-len(pinned)]
+				}
+				return a.articleTileWithTrailingInset(gtx, "board:"+route.Name, article, route.Name, trailing)
 			})
 		}),
 		layout.Rigid(a.pager),
 	)
 }
 
-func (a *App) pinnedGroupCard(count int) layout.Widget {
-	return func(gtx layout.Context) layout.Dimensions {
-		btn := a.click("board-pinned-toggle")
-		clicked := btn.Clicked(gtx)
-		dims := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Bottom: unit.Dp(7)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return a.tile(gtx, false, func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return a.iconTile(gtx, "alert", 34, colorWarningSoft, colorWarning)
-						}),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(11)}.Layout),
-						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									l := material.Label(a.theme, unit.Sp(14), fmt.Sprintf("置顶主题 · %d", count))
-									l.Font.Weight = font.SemiBold
-									return l.Layout(gtx)
-								}),
-								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									label := "默认折叠，点击展开"
-									if a.boardPinnedExpanded(a.current()) {
-										label = "点击收起置顶主题"
-									}
-									l := material.Label(a.theme, unit.Sp(11), label)
-									l.Color = colorMuted
-									return l.Layout(gtx)
-								}),
-							)
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							icon := "expand_more"
-							if a.boardPinnedExpanded(a.current()) {
-								icon = "expand_less"
-							}
-							return a.drawIcon(gtx, icon, 16, colorMuted)
-						}),
-					)
+func (a *App) pinnedGroupCard(gtx layout.Context, count int, expanded bool, trailing unit.Dp) layout.Dimensions {
+	btn := a.click("board-pinned-toggle")
+	clicked := btn.Clicked(gtx)
+	dims := layout.Inset{Bottom: 8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return cardSurface(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Right: trailing}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					semantic.Button.Add(gtx.Ops)
+					action, icon := "展开置顶主题", "expand_more"
+					if expanded {
+						action, icon = "收起置顶主题", "expand_less"
+					}
+					semantic.LabelOp(action).Add(gtx.Ops)
+					return layout.UniformInset(14).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return a.iconTile(gtx, "alert", 34, colorWarningSoft, colorWarning)
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(11)}.Layout),
+							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										l := material.Label(a.theme, unit.Sp(14), fmt.Sprintf("置顶主题 · %d", count))
+										l.Font.Weight = font.SemiBold
+										return l.Layout(gtx)
+									}),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										l := material.Label(a.theme, unit.Sp(12), action)
+										l.Color = colorMuted
+										return l.Layout(gtx)
+									}),
+								)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return a.drawIcon(gtx, icon, 16, colorMuted)
+							}),
+						)
+					})
 				})
 			})
 		})
-		if clicked {
-			route := a.current()
-			a.setBoardPinnedExpanded(route, !a.boardPinnedExpanded(route))
-			a.window.Invalidate()
-		}
-		return dims
+	})
+	if clicked {
+		a.setBoardPinnedExpanded(a.current(), !expanded)
+		a.window.Invalidate()
 	}
+	return dims
 }
 
 func (a *App) boardHeader(gtx layout.Context) layout.Dimensions {
-	title := a.board.Description
-	if title == "" {
-		title = a.current().Name
+	if a.board.Name == "" {
+		return layout.Dimensions{}
 	}
-	return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	stats := fmt.Sprintf("今日主题 %d · 在线 %d", a.board.ThreadsTodayCount, a.board.UserOnlineCount)
+	if a.board.Name != a.title() {
+		stats = a.board.Name + " · " + stats
+	}
+	return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return a.card(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									l := material.Label(a.theme, unit.Sp(18), title)
-									l.Font.Weight = 700
-									return l.Layout(gtx)
-								}),
-								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									l := material.Label(a.theme, unit.Sp(11),
-										fmt.Sprintf("%s · 今日主题 %d · 今日发帖 %d · 在线 %d", a.current().Name,
-											a.board.ThreadsTodayCount, a.board.PostTodayCount, a.board.UserOnlineCount))
-									l.Color = colorMuted
-									return l.Layout(gtx)
-								}),
-							)
-						}),
-					)
-				}),
-				layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							label := "收藏版面"
-							selected := bool(a.board.IsFavorite)
-							if selected {
-								label = "已收藏"
-							}
-							dims, clicked := a.pill(gtx, "board-favorite", label, "star", selected, false)
-							if clicked {
-								a.toggleBoardFavorite()
-							}
-							return dims
-						}),
-					)
-				}),
-			)
+			l := material.Label(a.theme, 12, stats)
+			l.Color = colorMuted
+			return l.Layout(gtx)
 		})
 	})
 }
 
+func (a *App) boardFavoriteAction(gtx layout.Context) layout.Dimensions {
+	icon, label := "star", "收藏版面"
+	if a.board.IsFavorite {
+		icon, label = "star_on", "取消收藏版面"
+	}
+	dims, clicked := a.iconButtonLabel(gtx, "board-favorite", icon, label)
+	if clicked {
+		a.toggleBoardFavorite()
+	}
+	return dims
+}
+
 func (a *App) toggleBoardFavorite() {
-	if a.busy {
+	if a.busy || a.core == nil {
 		return
 	}
 	b := a.board
@@ -905,10 +891,6 @@ func (a *App) toggleBoardFavorite() {
 			}
 		}, err
 	})
-}
-
-func (a *App) articleCard(gtx layout.Context, key string, v forum.Article, fallbackBoard string) layout.Dimensions {
-	return a.articleTile(gtx, key, v, fallbackBoard)
 }
 
 func (a *App) openThread(board, id string) {
