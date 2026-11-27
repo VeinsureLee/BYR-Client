@@ -442,10 +442,17 @@ func (a *App) tile(gtx layout.Context, selected bool, content layout.Widget) lay
 
 // articleTile is the shared thread row used by boards, timelines and search.
 func (a *App) articleTile(gtx layout.Context, key string, v forum.Article, fallbackBoard string) layout.Dimensions {
-	return a.articleTileWithTrailingInset(gtx, key, v, fallbackBoard, 0)
+	return a.articleRow(gtx, key, v, fallbackBoard, articleRowOptions{openThread: a.openThread, openUser: a.openUser})
 }
 
-func (a *App) articleTileWithTrailingInset(gtx layout.Context, key string, v forum.Article, fallbackBoard string, trailing unit.Dp) layout.Dimensions {
+type articleRowOptions struct {
+	trailing   unit.Dp
+	selected   bool
+	openThread func(board, id string)
+	openUser   func(user string)
+}
+
+func (a *App) articleRow(gtx layout.Context, key string, v forum.Article, fallbackBoard string, opts articleRowOptions) layout.Dimensions {
 	board := v.Board
 	if board == "" {
 		board = fallbackBoard
@@ -466,7 +473,7 @@ func (a *App) articleTileWithTrailingInset(gtx layout.Context, key string, v for
 		meta += " · " + t
 	}
 	return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return a.cardWithTrailingInset(gtx, trailing, func(gtx layout.Context) layout.Dimensions {
+		return a.cardWithTrailingInset(gtx, opts.trailing, opts.selected, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					avatar := func(gtx layout.Context) layout.Dimensions {
@@ -479,7 +486,7 @@ func (a *App) articleTileWithTrailingInset(gtx layout.Context, key string, v for
 					clicked := btn.Clicked(gtx)
 					dims := btn.Layout(gtx, avatar)
 					if clicked {
-						a.openUser(string(v.Author.ID))
+						opts.openUser(string(v.Author.ID))
 					}
 					return dims
 				}),
@@ -492,6 +499,7 @@ func (a *App) articleTileWithTrailingInset(gtx layout.Context, key string, v for
 							dims := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								semantic.Button.Add(gtx.Ops)
 								semantic.LabelOp(title).Add(gtx.Ops)
+								semantic.SelectedOp(opts.selected).Add(gtx.Ops)
 								return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 									layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 										return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
@@ -511,12 +519,15 @@ func (a *App) articleTileWithTrailingInset(gtx layout.Context, key string, v for
 										)
 									}),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										if opts.selected {
+											return a.drawIcon(gtx, "check", 16, colorAccent)
+										}
 										return a.drawIcon(gtx, "next", 16, colorMuted)
 									}),
 								)
 							})
 							if clicked {
-								a.openThread(board, threadID(v))
+								opts.openThread(board, threadID(v))
 							}
 							return dims
 						}),
@@ -536,7 +547,7 @@ func (a *App) articleTileWithTrailingInset(gtx layout.Context, key string, v for
 									clicked := btn.Clicked(gtx)
 									dims := btn.Layout(gtx, name)
 									if clicked {
-										a.openUser(string(v.Author.ID))
+										opts.openUser(string(v.Author.ID))
 									}
 									return dims
 								}),

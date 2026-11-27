@@ -70,6 +70,10 @@ type Route struct {
 	ID     string
 	Sub    string
 	Number int
+
+	// Only set by a selection from a rendered board list. It travels with
+	// the thread route (including when Home saves its back stack).
+	readingFrom *boardReadingSource
 }
 
 type invalidator interface{ Invalidate() }
@@ -660,11 +664,21 @@ func (a *App) back() {
 			return
 		}
 	}
+	source := a.readingFromBoard()
+	a.stack[len(a.stack)-1] = Route{}
 	a.stack = a.stack[:len(a.stack)-1]
 	route := a.current()
-	a.clearRouteModel(route)
 	a.failed = false
 	a.message = ""
+	if source != nil {
+		// The source list was already loaded. Its route-keyed scroll and
+		// pinned state are shared with the left pane, not reset on return.
+		a.board = source.board
+		a.pinnedExpanded = a.boardPinnedExpanded(route)
+		a.window.Invalidate()
+		return
+	}
+	a.clearRouteModel(route)
 	a.post(func() {
 		if a.current() == route && !a.busy {
 			a.restoreRoute(route)
@@ -935,7 +949,7 @@ func (a *App) syncPageState() {
 			a.resetThreadExpanded(r)
 		}
 		if r.Page == PageBoard {
-			a.resetBoardPinnedExpanded(r)
+			a.pinnedExpanded = a.boardPinnedExpanded(r)
 		}
 		if r.Page == PageHome {
 			a.homeList = widget.List{List: layout.List{Axis: layout.Vertical}}
@@ -994,18 +1008,23 @@ func (a *App) Layout(gtx layout.Context) (dims layout.Dimensions) {
 	bodyDims := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(a.topBar),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if a.message == "" || a.busy && !a.showLoading() {
+			if a.message == "" || a.busy && !a.showLoading() || a.hasReadingSplit(gtx) {
 				return layout.Dimensions{}
 			}
 			return a.statusBar(gtx)
 		}),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			if source := a.readingFromBoard(); source != nil {
+				if left, right := readingPaneWidths(gtx); left > 0 {
+					return a.readingSplit(gtx, source, left, right)
+				}
+			}
 			return layoutPageBody(gtx, a.current().Page, func(gtx layout.Context) layout.Dimensions {
 				return a.sectionSwipeLayout(gtx, a.page)
 			})
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if !showsBottomNav(a.current()) {
+			if !showsBottomNav(a.current()) && !a.hasReadingSplit(gtx) {
 				return layout.Dimensions{}
 			}
 			return a.bottomNav(gtx)
@@ -1034,7 +1053,7 @@ func layoutPageBody(gtx layout.Context, page Page, content layout.Widget) layout
 	case width < 360:
 		margin = 12
 	case width >= 600:
-		margin = 24
+		margin = widePageMargin
 	}
 	return layout.Inset{Top: 4, Bottom: 4, Left: margin, Right: margin}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		limit := unit.Dp(0)
@@ -1122,7 +1141,13 @@ func (a *App) requestErrorPage(gtx layout.Context) layout.Dimensions {
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					btn := a.click("retry-page")
 					clicked := btn.Clicked(gtx)
-					dims := material.Button(a.theme, btn, "重试").Layout(gtx)
+					gtx.Constraints.Min = gtx.Constraints.Constrain(image.Pt(gtx.Dp(72), gtx.Dp(48)))
+					dims := material.ButtonLayout(a.theme, btn).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						semantic.LabelOp("重试").Add(gtx.Ops)
+						l := material.Label(a.theme, 14, "重试")
+						l.Color = a.theme.ContrastFg
+						return layout.Center.Layout(gtx, l.Layout)
+					})
 					if clicked {
 						a.failed = false
 						a.reloadCurrent()
@@ -1863,11 +1888,15 @@ func (a *App) page(gtx layout.Context) layout.Dimensions {
 
 // card paints a rounded surface behind content and returns its dimensions.
 func (a *App) card(gtx layout.Context, content layout.Widget) layout.Dimensions {
-	return a.cardWithTrailingInset(gtx, 0, content)
+	return a.cardWithTrailingInset(gtx, 0, false, content)
 }
 
-func (a *App) cardWithTrailingInset(gtx layout.Context, trailing unit.Dp, content layout.Widget) layout.Dimensions {
-	return cardSurface(gtx, func(gtx layout.Context) layout.Dimensions {
+func (a *App) cardWithTrailingInset(gtx layout.Context, trailing unit.Dp, selected bool, content layout.Widget) layout.Dimensions {
+	bg := colorSurface
+	if selected {
+		bg = colorAccentSoft
+	}
+	return cardSurfaceColor(gtx, bg, func(gtx layout.Context) layout.Dimensions {
 		return layout.Inset{Right: trailing}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.UniformInset(14).Layout(gtx, content)
 		})
@@ -1875,11 +1904,15 @@ func (a *App) cardWithTrailingInset(gtx layout.Context, trailing unit.Dp, conten
 }
 
 func cardSurface(gtx layout.Context, content layout.Widget) layout.Dimensions {
+	return cardSurfaceColor(gtx, colorSurface, content)
+}
+
+func cardSurfaceColor(gtx layout.Context, bg color.NRGBA, content layout.Widget) layout.Dimensions {
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	m := op.Record(gtx.Ops)
 	inner := content(gtx)
 	call := m.Stop()
-	paint.FillShape(gtx.Ops, colorSurface,
+	paint.FillShape(gtx.Ops, bg,
 		clip.RRect{Rect: image.Rectangle{Max: inner.Size}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
 	call.Add(gtx.Ops)
 	return inner

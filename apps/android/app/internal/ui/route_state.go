@@ -66,7 +66,7 @@ func (a *App) resetRoutePosition(route Route) {
 	switch route.Page {
 	case PageBoard:
 		if a.listStates != nil {
-			if state := a.listStates[listKey{Page: PageBoard, Name: route.Name, Sub: route.Sub, Number: max(1, route.Number)}]; state != nil {
+			if state := a.listStates[boardListKey(route)]; state != nil {
 				state.Position = position
 			}
 		}

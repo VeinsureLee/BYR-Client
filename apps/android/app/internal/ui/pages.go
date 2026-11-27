@@ -746,8 +746,22 @@ func (a *App) boardPage(gtx layout.Context) layout.Dimensions {
 	if a.board.Name == "" && a.busy {
 		return a.pendingPage(gtx, "正在加载版面…")
 	}
-	route := a.current()
-	state := a.mobileList(listKey{Page: PageBoard, Name: route.Name, Sub: route.Sub, Number: max(1, route.Number)})
+	route, board := a.current(), a.board
+	return a.boardList(gtx, route, board, Route{}, func(name, id string) {
+		if a.current() != route {
+			return
+		}
+		var source *boardReadingSource
+		if a.core != nil && len(board.Articles) > 0 && strings.EqualFold(board.Name, route.Name) {
+			source = &boardReadingSource{route: route, board: board, generation: a.core.SessionInfo().Generation}
+		}
+		a.openThreadRoute(Route{Page: PageThread, Name: name, ID: id, Number: 1, readingFrom: source})
+	}, a.openUser)
+}
+
+func (a *App) boardList(gtx layout.Context, route Route, board forum.Board, active Route, openThread func(board, id string), openUser func(user string)) layout.Dimensions {
+	split := active.Page == PageThread
+	state := a.mobileList(boardListKey(route))
 	list := material.List(a.theme, state)
 	list.AnchorStrategy = material.Overlay
 	// Keep the card surfaces aligned with the header, while leaving the
@@ -755,7 +769,7 @@ func (a *App) boardPage(gtx layout.Context) layout.Dimensions {
 	// the same inside space even when the list fits and no track is drawn.
 	trailing := list.Width()
 	var pinned, normal []forum.Article
-	for _, article := range a.board.Articles {
+	for _, article := range board.Articles {
 		if bool(article.IsTop) {
 			pinned = append(pinned, article)
 		} else {
@@ -766,13 +780,15 @@ func (a *App) boardPage(gtx layout.Context) layout.Dimensions {
 	if !showPinned {
 		pinned = pinned[:0]
 	}
-	pinnedCount := len(a.board.Articles) - len(normal)
+	pinnedCount := len(board.Articles) - len(normal)
 	rows := len(pinned) + len(normal)
 	if pinnedCount > 0 {
 		rows++
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(a.boardHeader),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return a.boardHeader(gtx, route, board, split)
+		}),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			if rows == 0 {
 				return a.emptyOrPending(gtx, "暂无主题")
@@ -780,7 +796,7 @@ func (a *App) boardPage(gtx layout.Context) layout.Dimensions {
 			return list.Layout(gtx, rows, func(gtx layout.Context, i int) layout.Dimensions {
 				if pinnedCount > 0 {
 					if i == 0 {
-						return a.pinnedGroupCard(gtx, pinnedCount, showPinned, trailing)
+						return a.pinnedGroupCard(gtx, route, pinnedCount, showPinned, trailing)
 					}
 					i--
 				}
@@ -790,14 +806,32 @@ func (a *App) boardPage(gtx layout.Context) layout.Dimensions {
 				} else {
 					article = normal[i-len(pinned)]
 				}
-				return a.articleTileWithTrailingInset(gtx, "board:"+route.Name, article, route.Name, trailing)
+				boardName := article.Board
+				if boardName == "" {
+					boardName = route.Name
+				}
+				return a.articleRow(gtx, "board:"+route.Name, article, route.Name, articleRowOptions{
+					trailing:   trailing,
+					selected:   split && active.ID == threadID(article) && strings.EqualFold(active.Name, boardName),
+					openThread: openThread, openUser: openUser,
+				})
 			})
 		}),
-		layout.Rigid(a.pager),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if !split {
+				return a.pager(gtx)
+			}
+			// This pane keeps the source page. Return to the board to page it.
+			return layout.Inset{Top: 6, Bottom: 6}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+				return layout.Center.Layout(gtx, material.Caption(a.theme,
+					fmt.Sprintf("第 %d / %d 页", max(1, route.Number), max(1, int(board.Pagination.TotalPages)))).Layout)
+			})
+		}),
 	)
 }
 
-func (a *App) pinnedGroupCard(gtx layout.Context, count int, expanded bool, trailing unit.Dp) layout.Dimensions {
+func (a *App) pinnedGroupCard(gtx layout.Context, route Route, count int, expanded bool, trailing unit.Dp) layout.Dimensions {
 	btn := a.click("board-pinned-toggle")
 	clicked := btn.Clicked(gtx)
 	dims := layout.Inset{Bottom: 8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -840,25 +874,43 @@ func (a *App) pinnedGroupCard(gtx layout.Context, count int, expanded bool, trai
 		})
 	})
 	if clicked {
-		a.setBoardPinnedExpanded(a.current(), !expanded)
+		a.setBoardPinnedExpanded(route, !expanded)
 		a.window.Invalidate()
 	}
 	return dims
 }
 
-func (a *App) boardHeader(gtx layout.Context) layout.Dimensions {
-	if a.board.Name == "" {
+func (a *App) boardHeader(gtx layout.Context, route Route, board forum.Board, split bool) layout.Dimensions {
+	if board.Name == "" {
 		return layout.Dimensions{}
 	}
-	stats := fmt.Sprintf("今日主题 %d · 在线 %d", a.board.ThreadsTodayCount, a.board.UserOnlineCount)
-	if a.board.Name != a.title() {
-		stats = a.board.Name + " · " + stats
+	title := board.Description
+	if title == "" {
+		title = route.Name
+	}
+	stats := fmt.Sprintf("今日主题 %d · 在线 %d", board.ThreadsTodayCount, board.UserOnlineCount)
+	if board.Name != title {
+		stats = board.Name + " · " + stats
 	}
 	return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return a.card(gtx, func(gtx layout.Context) layout.Dimensions {
-			l := material.Label(a.theme, 12, stats)
-			l.Color = colorMuted
-			return l.Layout(gtx)
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if !split {
+						return layout.Dimensions{}
+					}
+					l := material.Label(a.theme, 16, title)
+					l.Font.Weight = font.SemiBold
+					l.MaxLines = 1
+					l.Truncator = "…"
+					return l.Layout(gtx)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					l := material.Label(a.theme, 12, stats)
+					l.Color = colorMuted
+					return l.Layout(gtx)
+				}),
+			)
 		})
 	})
 }
@@ -894,15 +946,37 @@ func (a *App) toggleBoardFavorite() {
 }
 
 func (a *App) openThread(board, id string) {
-	if board == "" || id == "" {
+	a.openThreadRoute(Route{Page: PageThread, Name: board, ID: id, Number: 1})
+}
+
+func (a *App) openThreadRoute(route Route) {
+	if route.Name == "" || route.ID == "" || !a.push(route) {
 		return
 	}
-	if !a.push(Route{Page: PageThread, Name: board, ID: id, Number: 1}) {
+	a.startThread()
+}
+
+func (a *App) replaceBoardThread(source *boardReadingSource, board, id string) {
+	if source == nil || source != a.readingFromBoard() || board == "" || id == "" {
 		return
 	}
+	active := a.current()
+	if active.ID == id && strings.EqualFold(active.Name, board) {
+		return
+	}
+	if a.busy && !a.cancelRead() {
+		return
+	}
+	a.closeImageViewer()
+	a.stack[len(a.stack)-1] = Route{Page: PageThread, Name: board, ID: id, Number: 1, readingFrom: source}
+	a.startThread()
+}
+
+func (a *App) startThread() {
 	a.thread = forum.Thread{}
 	a.threadModels = nil
 	a.threadLoadedRoute = Route{}
+	a.threadLoadedRequest = Route{}
 	a.resetThreadExpanded(a.current())
 	a.loadThread()
 }

@@ -368,7 +368,7 @@ func (a *App) captureHomeAnchor(route Route) homeListAnchor {
 	case PageSection:
 		position = a.sectionList.Position
 	case PageBoard:
-		position = a.mobileList(listKey{Page: PageBoard, Name: route.Name, Sub: route.Sub, Number: max(1, route.Number)}).Position
+		position = a.mobileList(boardListKey(route)).Position
 	case PageThread:
 		key := listKey{Page: PageThread, Name: route.Name, ID: route.ID, Sub: route.Sub, Number: max(1, route.Number)}
 		position = a.mobileList(key).Position
