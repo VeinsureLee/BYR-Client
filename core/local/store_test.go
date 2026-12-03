@@ -161,8 +161,8 @@ func TestColorSchemeDefaultsAndPreferencePatchPreserveStateV1(t *testing.T) {
 		t.Fatalf("legacy v1 preferences = %+v", prefs)
 	}
 
-	pine := string(appearance.Pine)
-	if err := store.UpdatePreferences(ctx, PreferencePatch{ColorScheme: &pine}); err != nil {
+	nailong := " NAILONG-YELLOW "
+	if err := store.UpdatePreferences(ctx, PreferencePatch{ColorScheme: &nailong}); err != nil {
 		t.Fatal(err)
 	}
 	ipv6 := false
@@ -170,7 +170,7 @@ func TestColorSchemeDefaultsAndPreferencePatchPreserveStateV1(t *testing.T) {
 		t.Fatal(err)
 	}
 	prefs = store.Preferences()
-	if prefs.ColorScheme != pine || prefs.Theme != 2 || prefs.FontScale != 1.2 || prefs.IPv6 {
+	if prefs.ColorScheme != string(appearance.NailongYellow) || prefs.Theme != 2 || prefs.FontScale != 1.2 || prefs.IPv6 {
 		t.Fatalf("targeted patches overwrote unrelated preferences: %+v", prefs)
 	}
 	var saved document
@@ -184,7 +184,7 @@ func TestColorSchemeDefaultsAndPreferencePatchPreserveStateV1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := restored.Preferences(); got.ColorScheme != pine || got.Theme != 2 || got.FontScale != 1.2 || got.IPv6 {
+	if got := restored.Preferences(); got.ColorScheme != string(appearance.NailongYellow) || got.Theme != 2 || got.FontScale != 1.2 || got.IPv6 {
 		t.Fatalf("reopened v1 preferences = %+v", got)
 	}
 }

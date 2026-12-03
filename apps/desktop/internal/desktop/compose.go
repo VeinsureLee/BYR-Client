@@ -115,7 +115,7 @@ func (a *App) saveDraft() bool {
 func (a *App) composeView(c *ui.Context) {
 	if a.route.Name == "" {
 		ui.Row(c).FillWidth().Gap(8).Children(func() {
-			themedTextInput(c, &a.editor.Board).Label("发帖版面").Placeholder("输入版面名或搜索").Grow(1)
+			a.themedTextInput(c, &a.editor.Board).Label("发帖版面").Placeholder("输入版面名或搜索").Grow(1)
 			a.button(c, "载入版面", func() {
 				name := strings.TrimSpace(a.editor.Board)
 				if name == "" {
@@ -150,7 +150,7 @@ func (a *App) composeView(c *ui.Context) {
 	}
 	a.replyContextView(c)
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		if themedTextInput(c, &e.Title).Label("帖子标题").Placeholder("标题").FillWidth().Disabled(a.busy).Changed() {
+		if a.themedTextInput(c, &e.Title).Label("帖子标题").Placeholder("标题").FillWidth().Disabled(a.busy).Changed() {
 			a.saveDraft()
 		}
 		ui.Row(c).Wrap().Gap(8).Children(func() {
@@ -183,7 +183,7 @@ func (a *App) composeView(c *ui.Context) {
 	if e.Preview {
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() { ui.Column(c).FillWidth().Gap(6).Children(func() { a.bodyView(c, e.Content, e.Attachments) }) })
 	} else {
-		area := themedTextArea(c, &e.Content).Label("帖子正文").Placeholder("正文，支持 UBB 与图片附件").FillWidth().Grow(1).MinHeight(140).Disabled(a.busy)
+		area := a.themedTextArea(c, &e.Content).Label("帖子正文").Placeholder("正文，支持 UBB 与图片附件").FillWidth().Grow(1).MinHeight(140).Disabled(a.busy)
 		if e.SetSelection {
 			area.SetTextSelection(e.SelectionStart, e.SelectionEnd)
 			e.SetSelection = false
@@ -212,7 +212,7 @@ func (a *App) composeView(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Gap(10).Children(func() {
-			if ui.PrimaryButton(c, "提交帖子").Disabled(a.busy || !e.Ready || e.Submitted).Clicked() {
+			if a.primaryControl(c, "提交帖子").Disabled(a.busy || !e.Ready || e.Submitted).Clicked() {
 				a.publish()
 			}
 			if e.Submitted {
@@ -275,13 +275,13 @@ func (a *App) linkModal(c *ui.Context) {
 	ui.Modal(c, &e.LinkOpen, func() {
 		ui.Column(c).Width(420).Gap(10).Children(func() {
 			ui.Text(c, "插入链接").Bold()
-			themedTextInput(c, &e.LinkURL).Label("链接地址").Placeholder("https://...").FillWidth()
-			themedTextInput(c, &e.LinkText).Label("链接文字").Placeholder("显示文字").FillWidth()
+			a.themedTextInput(c, &e.LinkURL).Label("链接地址").Placeholder("https://...").FillWidth()
+			a.themedTextInput(c, &e.LinkText).Label("链接文字").Placeholder("显示文字").FillWidth()
 			ui.Row(c).Gap(10).Children(func() {
 				if ui.Button(c, "取消链接").Clicked() {
 					e.LinkOpen = false
 				}
-				if ui.PrimaryButton(c, "插入").Clicked() {
+				if a.primaryControl(c, "插入").Clicked() {
 					u, err := url.Parse(e.LinkURL)
 					if err != nil || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || strings.Contains(e.LinkURL, "]") {
 						a.fail(errors.New("请输入有效的 HTTP/HTTPS 地址"))

@@ -24,7 +24,7 @@ func (a *App) schemeOption(gtx layout.Context, scheme appearance.Scheme, selecte
 		semantic.LabelOp("选择配色 " + appearance.Name(scheme)).Add(gtx.Ops)
 		return layout.Stack{}.Layout(gtx,
 			layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-				bg := colorPill
+				bg := a.palette.SurfaceHover
 				if selected {
 					bg = palette.Selection
 				}
@@ -43,14 +43,14 @@ func (a *App) schemeOption(gtx layout.Context, scheme appearance.Scheme, selecte
 						layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 							l := material.Label(a.theme, unit.Sp(14), appearance.Name(scheme))
-							l.Color = colorFg
+							l.Color = a.palette.Text
 							return l.Layout(gtx)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							if !selected {
 								return layout.Dimensions{}
 							}
-							return a.drawIcon(gtx, "check", 16, palette.Accent)
+							return a.drawIcon(gtx, "check", 16, palette.AccentInk)
 						}),
 					)
 				})

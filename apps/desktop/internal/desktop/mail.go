@@ -246,7 +246,7 @@ func (a *App) mailView(c *ui.Context) {
 			})
 		})
 		ui.Row(c).FillWidth().Gap(8).Children(func() {
-			themedTextInput(c, &a.forward).Label("转发目标").Placeholder("转发给用户名").Grow(1)
+			a.themedTextInput(c, &a.forward).Label("转发目标").Placeholder("转发给用户名").Grow(1)
 			a.action(c, "转发信件", "send", quiet, func() {
 				target := strings.TrimSpace(a.forward)
 				if target == "" {
@@ -270,11 +270,11 @@ func (a *App) mailComposeView(c *ui.Context) {
 	ui.Column(c).FillWidth().Grow(1).Padding(16).Gap(10).
 		Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(14).Children(func() {
 		ui.Text(c, "写站内信").FontSize(18).Bold()
-		themedTextInput(c, &e.To).Label("收件人").Placeholder("收件人用户名").ReadOnly(e.Mode == "reply").FillWidth().Disabled(a.busy)
-		themedTextInput(c, &e.Title).Label("信件标题").Placeholder("标题").FillWidth().Disabled(a.busy)
-		themedTextArea(c, &e.Content).Label("信件正文").Placeholder("站内信正文").FillWidth().Grow(1).MinHeight(180).Disabled(a.busy)
+		a.themedTextInput(c, &e.To).Label("收件人").Placeholder("收件人用户名").ReadOnly(e.Mode == "reply").FillWidth().Disabled(a.busy)
+		a.themedTextInput(c, &e.Title).Label("信件标题").Placeholder("标题").FillWidth().Disabled(a.busy)
+		a.themedTextArea(c, &e.Content).Label("信件正文").Placeholder("站内信正文").FillWidth().Grow(1).MinHeight(180).Disabled(a.busy)
 		ui.Row(c).Gap(8).Children(func() {
-			if ui.PrimaryButton(c, "发送信件").Disabled(a.busy).Clicked() {
+			if a.primaryControl(c, "发送信件").Disabled(a.busy).Clicked() {
 				v := *e
 				if strings.TrimSpace(v.To) == "" || strings.TrimSpace(v.Content) == "" {
 					a.fail(errors.New("收件人和正文不能为空"))

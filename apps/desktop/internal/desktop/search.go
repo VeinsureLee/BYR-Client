@@ -233,13 +233,13 @@ func (a *App) searchView(c *ui.Context) {
 	user := a.searchMode == "user"
 	ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).
 		Padding(0, 0).Children(func() {
-		if control(c, "全站搜索", "search", buttonToneForSearch(!user)).Clicked() {
+		if a.control(c, "全站搜索", "search", buttonToneForSearch(!user)).Clicked() {
 			a.switchSearchMode("all")
 		}
-		if control(c, "人物", "user", buttonToneForSearch(user)).Clicked() {
+		if a.control(c, "人物", "user", buttonToneForSearch(user)).Clicked() {
 			a.switchSearchMode("user")
 		}
-		themedTextInput(c, &a.searchQuery).Label("搜索关键词").
+		a.themedTextInput(c, &a.searchQuery).Label("搜索关键词").
 			Placeholder(func() string {
 				if user {
 					return "用户名或论坛 ID"
@@ -310,7 +310,7 @@ func (a *App) searchIncompleteNotice(c *ui.Context) {
 		ui.Icon(c, icons["alert"]).Size(16, 16).TextColor(c.Theme().Warning).Shrink(0)
 		ui.Text(c, fmt.Sprintf("有 %d 个版面加载失败，结果可能不完整。", max(1, a.searchFailedBoards))).
 			FontSize(12).TextColor(c.Theme().TextMuted).Grow(1)
-		if control(c, "重试", "refresh", quiet).Clicked() {
+		if a.control(c, "重试", "refresh", quiet).Clicked() {
 			a.retrySearch()
 		}
 	})
@@ -322,7 +322,7 @@ func (a *App) searchIncompleteEmpty(c *ui.Context) {
 		ui.Text(c, "搜索未完整").Bold().TextColor(c.Theme().TextMuted)
 		ui.Text(c, fmt.Sprintf("有 %d 个版面加载失败，暂未取得结果。", max(1, a.searchFailedBoards))).
 			TextColor(c.Theme().TextMuted)
-		if control(c, "重试搜索", "refresh", quiet).Clicked() {
+		if a.control(c, "重试搜索", "refresh", quiet).Clicked() {
 			a.retrySearch()
 		}
 	})

@@ -23,7 +23,7 @@ func (a *App) homeView(c *ui.Context) {
 					if a.section.Name == s.Name || a.section.Parent == s.Name {
 						tone = selected
 					}
-					if control(c, "分区："+label, "board", tone).Clicked() {
+					if a.control(c, "分区："+label, "board", tone).Clicked() {
 						a.loadSection(string(s.Name))
 					}
 				}
@@ -361,7 +361,7 @@ func (a *App) pinnedSummary(c *ui.Context, key listKey, count int) {
 		icon, tone = "down", selected
 	}
 	label := fmt.Sprintf("置顶主题 · %d", count)
-	e := control(c, label, icon, tone).Disabled(a.busy)
+	e := a.control(c, label, icon, tone).Disabled(a.busy)
 	if e.Clicked() {
 		a.setPinnedExpanded(key, !expanded)
 		c.Invalidate()
@@ -481,7 +481,7 @@ func (a *App) favoritesView(c *ui.Context) {
 			if a.route.Sub == v.key {
 				tone = selected
 			}
-			if control(c, v.label, v.icon, tone).Clicked() {
+			if a.control(c, v.label, v.icon, tone).Clicked() {
 				a.route.Sub = v.key
 				a.route.Number = 1
 				a.loadFavorites()

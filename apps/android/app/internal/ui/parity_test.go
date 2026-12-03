@@ -16,6 +16,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
+	"github.com/VeinsureLee/BYR-Client/core/appearance"
 	"github.com/VeinsureLee/BYR-Client/core/application"
 	"github.com/VeinsureLee/BYR-Client/core/forum"
 )
@@ -28,21 +29,21 @@ func (w *recordingSystemBarWindow) SetSystemBarColor(c color.NRGBA) { w.colors =
 func TestSystemBarsFollowLightAndDarkTheme(t *testing.T) {
 	a := previewAppWithCore(t)
 	defer a.Close()
-	defer func() {
-		setPalette(false)
-		a.dark, a.themed = false, false
-	}()
 	window := &recordingSystemBarWindow{}
 	a.window = window
+	scheme := string(appearance.NailongYellow)
+	if err := a.core.UpdatePreferences(t.Context(), application.PreferencePatch{ColorScheme: &scheme}); err != nil {
+		t.Fatal(err)
+	}
 	setThemePreferenceForTest(t, a, 2)
 	a.applyTheme()
-	if len(window.colors) != 1 || window.colors[0] != colorBg {
-		t.Fatalf("dark system bar colors = %+v, want dark surface %v", window.colors, colorBg)
+	if len(window.colors) != 1 || window.colors[0] != appearance.Resolve(appearance.NailongYellow, true).Background {
+		t.Fatalf("dark system bar colors = %+v, want dark surface %v", window.colors, a.palette.Background)
 	}
 	setThemePreferenceForTest(t, a, 1)
 	a.applyTheme()
-	if len(window.colors) != 2 || window.colors[1] != colorBg {
-		t.Fatalf("light system bar colors = %+v, want light surface %v", window.colors, colorBg)
+	if len(window.colors) != 2 || window.colors[1] != appearance.Resolve(appearance.NailongYellow, false).Background {
+		t.Fatalf("light system bar colors = %+v, want light surface %v", window.colors, a.palette.Background)
 	}
 }
 
@@ -356,13 +357,6 @@ func TestDarkThemeAppliesPalette(t *testing.T) {
 	server := parityServer(t)
 	a := parityApp(t, server.URL)
 	defer a.Close()
-	defer func() {
-		setPalette(false)
-		colorHint = colorMuted
-		a.dark, a.themed = false, false
-		a.theme.Bg = colorBg
-		a.theme.Fg = colorFg
-	}()
 	setThemePreferenceForTest(t, a, 2)
 	a.stack = []Route{{Page: PageSelf}}
 	var router input.Router
@@ -376,8 +370,8 @@ func TestDarkThemeAppliesPalette(t *testing.T) {
 	if !a.dark {
 		t.Fatal("dark preference did not reach the palette")
 	}
-	if colorSurface.R > 0x40 || a.theme.Bg.R > 0x20 {
-		t.Fatalf("palette is still light: surface=%v bg=%v", colorSurface, a.theme.Bg)
+	if a.palette.Surface.R > 0x40 || a.theme.Bg.R > 0x20 {
+		t.Fatalf("palette is still light: surface=%v bg=%v", a.palette.Surface, a.theme.Bg)
 	}
 }
 

@@ -208,10 +208,7 @@ func (a *App) bodyPartsView(c *ui.Context, parts []content.Part) {
 			a.button(c, "下载附件："+p.Text, func() { a.download(p.Text, full) })
 		case content.Link:
 			flush()
-			raw := p.URL
-			a.button(c, p.Text, func() {
-				a.run("打开链接", func(ctx context.Context) (func(), error) { return nil, a.device.Open(raw) })
-			})
+			a.openContentLink(c, p.Text, p.URL)
 		}
 	}
 	flush()
@@ -282,10 +279,7 @@ func (a *App) bodyView(c *ui.Context, body string, attachments []forum.Attachmen
 			a.button(c, "下载附件："+p.Text, func() { a.download(p.Text, full) })
 		case content.Link:
 			flush()
-			raw := p.URL
-			a.button(c, p.Text, func() {
-				a.run("打开链接", func(ctx context.Context) (func(), error) { return nil, a.device.Open(raw) })
-			})
+			a.openContentLink(c, p.Text, p.URL)
 		}
 	}
 	flush()
@@ -293,6 +287,12 @@ func (a *App) bodyView(c *ui.Context, body string, attachments []forum.Attachmen
 		ui.Text(c, "(无内容)")
 	}
 }
+func (a *App) openContentLink(c *ui.Context, label, raw string) {
+	if ui.Button(c, label).TextColor(c.Theme().Accent).Disabled(a.busy).Clicked() {
+		a.run("打开链接", func(ctx context.Context) (func(), error) { return nil, a.device.Open(raw) })
+	}
+}
+
 func (a *App) download(name, raw string) {
 	a.run("下载附件", func(ctx context.Context) (func(), error) {
 		b, err := a.Core.FetchAsset(ctx, raw)

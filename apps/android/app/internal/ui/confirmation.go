@@ -110,7 +110,7 @@ func (a *App) confirmationOverlay(gtx layout.Context) layout.Dimensions {
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					l := material.Body2(a.theme, dialog.detail)
-					l.Color = colorMuted
+					l.Color = a.palette.TextMuted
 					l.MaxLines = 5
 					return l.Layout(gtx)
 				}),

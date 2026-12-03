@@ -113,7 +113,7 @@ func (a *App) userView(c *ui.Context) {
 							{"settings", "设置", "settings"},
 						} {
 							item := item
-							if control(c, item.label, item.icon, quiet).Clicked() {
+							if a.control(c, item.label, item.icon, quiet).Clicked() {
 								a.navigate(Route{Page: item.page}, true)
 							}
 						}
@@ -209,7 +209,7 @@ func (a *App) blacklistView(c *ui.Context) {
 		Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(12).Children(func() {
 		ui.Text(c, "添加黑名单").FontSize(14).Bold()
 		ui.Row(c).FillWidth().Gap(8).Children(func() {
-			themedTextInput(c, &a.blacklistUser).Label("拉黑用户名").Placeholder("用户名").Grow(1)
+			a.themedTextInput(c, &a.blacklistUser).Label("拉黑用户名").Placeholder("用户名").Grow(1)
 			a.action(c, "添加到黑名单", "plus", filled, func() {
 				id := strings.TrimSpace(a.blacklistUser)
 				if id == "" {
@@ -391,7 +391,7 @@ func (a *App) voteView(c *ui.Context) {
 				ui.Textf(c, "%d 票", option.Num).FontSize(12).TextColor(c.Theme().TextMuted)
 			})
 		}
-		if ui.PrimaryButton(c, "提交投票").Disabled(a.busy || a.choice == "" || bool(v.IsEnd) || bool(v.IsDeleted)).Clicked() {
+		if a.primaryControl(c, "提交投票").Disabled(a.busy || a.choice == "" || bool(v.IsEnd) || bool(v.IsDeleted)).Clicked() {
 			id, choice := a.route.ID, a.choice
 			a.run("提交投票", func(ctx context.Context) (func(), error) {
 				updated, err := a.Core.SubmitVote(ctx, id, choice)
@@ -423,8 +423,8 @@ func (a *App) betView(c *ui.Context) {
 			})
 		}
 		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.End).Children(func() {
-			themedTextInput(c, &a.score).Label("竞猜积分").Placeholder("积分").Width(180).Disabled(a.busy)
-			if ui.PrimaryButton(c, "提交竞猜").Disabled(a.busy || a.choice == "").Clicked() {
+			a.themedTextInput(c, &a.score).Label("竞猜积分").Placeholder("积分").Width(180).Disabled(a.busy)
+			if a.primaryControl(c, "提交竞猜").Disabled(a.busy || a.choice == "").Clicked() {
 				id, choice := a.route.ID, a.choice
 				score, err := strconv.Atoi(a.score)
 				if err != nil || score <= 0 {

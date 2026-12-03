@@ -54,6 +54,7 @@ type App struct {
 	listStates              map[listKey]*ui.ListState
 	homeScrolls             map[string]*ui.ScrollState
 	fontScale               float32
+	palette                 appearance.Palette
 	windowWidth             float32
 	windowHeight            float32
 	threadReq               threadRequest
@@ -369,7 +370,8 @@ func (a *App) View(c *ui.Context) {
 	a.visiblePlayers = 0
 	a.reduceMotion = c.Preferences().ReduceMotion
 	defer a.commitImages()
-	c.SetTheme(forumThemeWithPreferences(appearance.Scheme(p.ColorScheme), dark, p.FontScale, c.Preferences()))
+	a.palette = appearance.Resolve(appearance.Scheme(p.ColorScheme), dark)
+	c.SetTheme(forumThemeWithPreferences(a.palette, dark, p.FontScale, c.Preferences()))
 	a.shell(c)
 	if a.confirm != nil {
 		open := true
@@ -379,7 +381,7 @@ func (a *App) View(c *ui.Context) {
 				if ui.Button(c, "取消").Clicked() {
 					a.confirm = nil
 				}
-				if ui.PrimaryButton(c, "确认").Clicked() {
+				if a.primaryControl(c, "确认").Clicked() {
 					action := a.confirm.run
 					a.confirm = nil
 					action()
@@ -728,10 +730,10 @@ func (a *App) loginView(c *ui.Context) {
 				})
 			})
 			ui.Divider(c)
-			themedTextInput(c, &a.username).Label("用户名").Placeholder("论坛用户名").FillWidth()
-			pass := themedTextInput(c, &a.password).Label("密码").Placeholder("密码").Password().FillWidth()
+			a.themedTextInput(c, &a.username).Label("用户名").Placeholder("论坛用户名").FillWidth()
+			pass := a.themedTextInput(c, &a.password).Label("密码").Placeholder("密码").Password().FillWidth()
 			ui.Checkbox(c, &a.remember, "记住登录（系统凭据库）")
-			if ui.PrimaryButton(c, "登录").FillWidth().Disabled(a.busy).Clicked() || pass.Submitted() && !a.busy {
+			if a.primaryControl(c, "登录").FillWidth().Disabled(a.busy).Clicked() || pass.Submitted() && !a.busy {
 				u, p, remember := a.username, a.password, a.remember
 				a.run("正在登录", func(ctx context.Context) (func(), error) {
 					err := a.Core.Login(ctx, u, p, remember)

@@ -118,7 +118,7 @@ func (a *App) imageViewerToolbar(gtx layout.Context) layout.Dimensions {
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						btn := a.click("image-viewer-save")
 						clicked := btn.Clicked(gtx)
-						dims := material.Button(a.theme, btn, "保存").Layout(gtx)
+						dims := a.compactButton(gtx, btn, "保存")
 						if clicked {
 							a.saveImageViewer()
 						}
@@ -139,7 +139,7 @@ func (a *App) imageViewerToolbar(gtx layout.Context) layout.Dimensions {
 func (a *App) imageViewerAction(gtx layout.Context, key, label string, factor float32) layout.Dimensions {
 	btn := a.click(key)
 	clicked := btn.Clicked(gtx)
-	dims := material.Button(a.theme, btn, label).Layout(gtx)
+	dims := a.compactButton(gtx, btn, label)
 	if clicked {
 		a.zoomImage(factor)
 	}

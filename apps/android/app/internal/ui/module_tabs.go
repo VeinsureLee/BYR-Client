@@ -79,7 +79,7 @@ func (a *App) moduleTab(gtx layout.Context, group, key, label string, selected b
 	dims := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		dims, labelCall := a.measureModuleTabLabel(gtx, label, selected)
 		size := moduleTabSize(gtx, dims.Size)
-		bg, _ := moduleTabColors(selected)
+		bg, _ := a.moduleTabColors(selected)
 		paint.FillShape(gtx.Ops, bg, clip.RRect{
 			Rect: image.Rectangle{Max: size}, NE: 16, NW: 16, SE: 16, SW: 16,
 		}.Op(gtx.Ops))
@@ -92,7 +92,7 @@ func (a *App) moduleTab(gtx layout.Context, group, key, label string, selected b
 
 func (a *App) measureModuleTabLabel(gtx layout.Context, label string, selected bool) (layout.Dimensions, op.CallOp) {
 	labelStyle := material.Label(a.theme, unit.Sp(12), label)
-	_, fg := moduleTabColors(selected)
+	_, fg := a.moduleTabColors(selected)
 	labelStyle.Color = fg
 	labelGtx := gtx
 	labelGtx.Constraints.Min = image.Point{}

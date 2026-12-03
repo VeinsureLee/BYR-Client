@@ -11,8 +11,7 @@ import (
 
 // Shared semantic colors keep the native desktop theme aligned with Gio while
 // leaving the rendered theme owned by the current desktop window.
-func forumTheme(scheme appearance.Scheme, dark bool, scale float32) *ui.Theme {
-	palette := appearance.Resolve(scheme, dark)
+func forumTheme(palette appearance.Palette, dark bool, scale float32) *ui.Theme {
 	t := *ui.LightTheme()
 	if dark {
 		t = *ui.DarkTheme()
@@ -25,10 +24,18 @@ func forumTheme(scheme appearance.Scheme, dark bool, scale float32) *ui.Theme {
 	t.Border = ui.Hex(appearance.Hex(palette.Border))
 	t.Text = ui.Hex(appearance.Hex(palette.Text))
 	t.TextMuted = ui.Hex(appearance.Hex(palette.TextMuted))
-	t.Accent = ui.Hex(appearance.Hex(palette.Accent))
+	// MyGo uses Accent both as foreground ink and as the checkbox fill.
+	// Keep its checkmark legible on that ink; forum buttons use the real fill.
+	t.Accent = ui.Hex(appearance.Hex(palette.AccentInk))
 	t.AccentHover = ui.Hex(appearance.Hex(palette.AccentHover))
 	t.AccentPressed = ui.Hex(appearance.Hex(palette.AccentPressed))
 	t.AccentText = ui.Hex(appearance.Hex(palette.AccentText))
+	if palette.AccentInk != palette.Accent {
+		t.AccentHover, t.AccentPressed = t.Accent, t.Accent
+		if !dark {
+			t.AccentText = t.Surface
+		}
+	}
 	t.Selection = ui.Hex(appearance.Hex(palette.Selection))
 	t.Danger = ui.Hex(appearance.Hex(palette.Danger))
 	t.Warning = ui.Hex(appearance.Hex(palette.Warning))
@@ -42,32 +49,22 @@ func forumTheme(scheme appearance.Scheme, dark bool, scale float32) *ui.Theme {
 // keeping the user's selected BYR palette. MyGo's Theme.WithPreferences also
 // follows the desktop accent, which would otherwise replace the chosen scheme
 // whenever the OS exposes one.
-func forumThemeWithPreferences(scheme appearance.Scheme, dark bool, scale float32, prefs ui.Preferences) *ui.Theme {
-	palette := appearance.Resolve(scheme, dark)
-	theme := forumTheme(scheme, dark, scale).WithPreferences(prefs)
-	theme.Accent = ui.Hex(appearance.Hex(palette.Accent))
-	theme.AccentHover = ui.Hex(appearance.Hex(palette.AccentHover))
-	theme.AccentPressed = ui.Hex(appearance.Hex(palette.AccentPressed))
-	theme.AccentText = ui.Hex(appearance.Hex(palette.AccentText))
-	theme.Selection = ui.Hex(appearance.Hex(palette.Selection))
-	theme.Focus = theme.Accent
-	theme.InactiveAccent = theme.Accent
-	if prefs.HighContrast {
-		theme.Focus.A = 255
-	}
-	return theme
+func forumThemeWithPreferences(palette appearance.Palette, dark bool, scale float32, prefs ui.Preferences) *ui.Theme {
+	prefs.Accent = ui.Transparent
+	return forumTheme(palette, dark, scale).WithPreferences(prefs)
 }
 
-func themedTextInput(c *ui.Context, value *string) ui.Element {
-	palette := appearance.Resolve(appearance.BYRBlue, c.Theme().Dark)
-	border := appearance.Hex(palette.InputBorder)
-	return ui.TextInput(c, value).PlaceholderColor(ui.Hex(appearance.Hex(palette.TextFaint))).Border(1, ui.Hex(border))
+func (a *App) themedTextInput(c *ui.Context, value *string) ui.Element {
+	return a.styleInput(ui.TextInput(c, value))
 }
 
-func themedTextArea(c *ui.Context, value *string) ui.Element {
-	palette := appearance.Resolve(appearance.BYRBlue, c.Theme().Dark)
-	border := appearance.Hex(palette.InputBorder)
-	return ui.TextArea(c, value).PlaceholderColor(ui.Hex(appearance.Hex(palette.TextFaint))).Border(1, ui.Hex(border))
+func (a *App) themedTextArea(c *ui.Context, value *string) ui.Element {
+	return a.styleInput(ui.TextArea(c, value))
+}
+
+func (a *App) styleInput(e ui.Element) ui.Element {
+	return e.PlaceholderColor(ui.Hex(appearance.Hex(a.palette.TextFaint))).
+		Border(1, ui.Hex(appearance.Hex(a.palette.InputBorder)))
 }
 
 // textSize applies the application font scale to explicit typography sizes.
@@ -102,14 +99,17 @@ const (
 
 // A composed native control, with one accessible name and keyboard focus.
 // SVG icons stay sharp at any DPI; selection never relies on color alone.
-func control(c *ui.Context, label, icon string, tone buttonTone) ui.Element {
-	t := c.Theme()
+func (a *App) control(c *ui.Context, label, icon string, tone buttonTone) ui.Element {
+	t, p := c.Theme(), a.palette
 	e := ui.ButtonBase(c).Label(label).Row().AlignItems(ui.Center).Justify(ui.Center).
 		Padding(8, 12).Gap(7).Radius(8).MinWidth(0).MinHeight(36)
 	bg, fg := ui.Transparent, t.TextMuted
 	switch tone {
 	case filled:
-		bg, fg = t.Accent, t.AccentText
+		bg, fg = ui.Hex(appearance.Hex(p.Accent)), ui.Hex(appearance.Hex(p.AccentText))
+		if p.AccentBorder.A != 0 {
+			e.Border(2, ui.Hex(appearance.Hex(p.AccentBorder))).FocusRingOffset(2)
+		}
 	case tonal, selected:
 		bg, fg = accentSurface(c), t.Accent
 	case destructive:
@@ -118,15 +118,18 @@ func control(c *ui.Context, label, icon string, tone buttonTone) ui.Element {
 		bg, fg = t.Surface.Mix(t.Danger, .12), t.Danger
 	}
 	if e.Pressed() {
-		if tone == negative {
+		switch tone {
+		case filled:
+			bg = ui.Hex(appearance.Hex(p.AccentPressed))
+		case negative:
 			bg = bg.Mix(t.Danger, .14)
-		} else {
-			bg = bg.Mix(t.Accent, .14)
+		default:
+			bg = t.SurfacePressed
 		}
 	} else if e.Hovered() {
 		switch tone {
 		case filled:
-			bg = t.AccentHover
+			bg = ui.Hex(appearance.Hex(p.AccentHover))
 		case negative:
 			bg = t.Surface.Mix(t.Danger, .16)
 		default:
@@ -141,6 +144,12 @@ func control(c *ui.Context, label, icon string, tone buttonTone) ui.Element {
 		ui.Text(c, label).SingleLine()
 	})
 	return e
+}
+
+// primaryControl replaces MyGo's PrimaryButton, whose fill is the ink token.
+func (a *App) primaryControl(c *ui.Context, label string) ui.Element {
+	t := c.Theme()
+	return a.control(c, label, "", filled).Padding(t.Space(1.5), t.Space(3.5)).MinHeight(0)
 }
 
 // reaction is a compact selected-state control for like/dislike. BYR has no
@@ -158,7 +167,7 @@ func (a *App) reactionDisabled(c *ui.Context, label, icon string, isSelected, is
 	case isSelected:
 		tone = selected
 	}
-	e := control(c, label, icon, tone).Disabled(disabled)
+	e := a.control(c, label, icon, tone).Disabled(disabled)
 	if e.Clicked() {
 		run()
 	}
@@ -180,7 +189,7 @@ func textLink(c *ui.Context, label string, run func(), disabled bool) {
 }
 
 func (a *App) action(c *ui.Context, label, icon string, tone buttonTone, run func()) {
-	if control(c, label, icon, tone).Disabled(a.busy).Clicked() {
+	if a.control(c, label, icon, tone).Disabled(a.busy).Clicked() {
 		run()
 	}
 }

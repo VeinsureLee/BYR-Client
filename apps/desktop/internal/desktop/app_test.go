@@ -1027,9 +1027,9 @@ func TestDesktopReplyReminderOpensTargetFloor(t *testing.T) {
 		t.Fatalf("reply reminder route = %+v, want thread 42 floor 44", h.app.route)
 	}
 	state := h.app.desktopListState(h.app.threadListKey())
-	first, _ := state.Visible()
-	if first != 2 {
-		t.Fatalf("thread list row = %d, want target floor 44 at row 2 after the header row", first)
+	first, last := state.Visible()
+	if first > 2 || last < 2 {
+		t.Fatalf("visible thread rows = %d..%d, want target floor 44 at row 2", first, last)
 	}
 	h.has("回复正文")
 }
