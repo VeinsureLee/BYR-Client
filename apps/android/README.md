@@ -57,4 +57,4 @@ go run ./tools/dev build android-probe --framework gio
 
 技术探针输出在 `dist/evaluation/android/gio/`，包名与正式客户端分开。
 
-参见 [选型比较](../../docs/android-options.md)、[验证与实机检查表](../../docs/android-evaluation.md)。
+参见 [选型比较](../../docs/客户端/安卓/界面框架选型.md)、[验证与实机检查表](../../docs/客户端/安卓/客户端与实机验证记录.md)。

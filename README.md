@@ -40,7 +40,7 @@ dist/                         # 按平台分类的可执行软件与评估 APK�
 
 ## 开发
 
-推荐 Go **1.27.4**，最低模块版本及固定依赖见 [构建说明](docs/build.md)。
+推荐 Go **1.27.4**，最低模块版本及固定依赖见 [构建说明](docs/构建与发布/模块检查与打包流程.md)。
 
 ```sh
 go run ./tools/dev check
@@ -91,11 +91,12 @@ Android 生产 APK 使用包名 `cn.byr.bbs.byrclient`、ARM64、debug 签名，
 `ANDROID_HOME`（以及可用的 NDK/JDK）；在提供发布签名密钥前不会作为正式商店版本。
 技术探针仍使用独立包名 `cn.byr.bbs.byr_client.gioprobe`，保留作框架对照。
 
-- [迁移功能对照与验收边界](docs/features.md)
-- [架构与设计模式](docs/architecture.md)
-- [Android：Fyne / Gio 的选择](docs/android-options.md)
-- [Android 客户端与 Gio 验证](docs/android-evaluation.md)
-- [构建流程](docs/build.md)
+- [开发文档导航](docs/文档导航.md)
+- [迁移功能对照与验收边界](docs/总体架构/功能迁移与验收范围.md)
+- [架构与设计模式](docs/总体架构/项目架构与运行流程.md)
+- [Android：Fyne / Gio 的选择](docs/客户端/安卓/界面框架选型.md)
+- [Android 客户端与 Gio 验证](docs/客户端/安卓/客户端与实机验证记录.md)
+- [构建流程](docs/构建与发布/模块检查与打包流程.md)
 
 测试使用本地模拟服务，不需要真实论坛账号，不会向线上发布帖子或发送站内信。
 本机默认 Go 代理不可用时，可在当前 PowerShell 临时设置

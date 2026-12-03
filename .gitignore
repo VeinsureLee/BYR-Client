@@ -22,9 +22,6 @@
 .agents/
 .cursor/
 .DS_Store
-AGENTS.md
-CLAUDE.md
-GEMINI.md
 
 # Local credentials and machine-specific SDK/signing configuration.
 .env
