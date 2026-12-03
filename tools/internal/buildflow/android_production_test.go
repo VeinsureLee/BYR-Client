@@ -21,7 +21,7 @@ func TestSelectedGioProductionBuildPackagesStableAPK(t *testing.T) {
 			t.Fatalf("Android build was not isolated: %s %v", directory, env)
 		}
 		command := strings.Join(args, " ")
-		if !strings.Contains(command, "tool gogio -target android -arch arm64") ||
+		if !strings.HasPrefix(command, "run ./internal/giofix tool gogio -target android -arch arm64 ") ||
 			!strings.Contains(command, "cn.byr.bbs.byrclient") ||
 			!strings.Contains(command, "-version 0.6.3.60300") ||
 			!strings.Contains(command, "-icon resources/icon.png") {

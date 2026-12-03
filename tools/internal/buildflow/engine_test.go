@@ -61,11 +61,19 @@ func TestModuleChecksDoNotUseWorkspaceDependencyResolution(t *testing.T) {
 		if env["GOWORK"] != "off" {
 			t.Fatal("module isolation missing")
 		}
-		if name != "go" || len(args) != 2 || args[1] != "./..." {
-			t.Fatal("unexpected check command")
-		}
 		relative, _ := filepath.Rel(root, dir)
-		calls = append(calls, filepath.ToSlash(relative)+":"+args[0])
+		relative = filepath.ToSlash(relative)
+		if relative == "apps/android/app" {
+			if !reflect.DeepEqual(args, []string{"run", "./internal/giofix", "test", "./...", "gioui.org/app"}) &&
+				!reflect.DeepEqual(args, []string{"run", "./internal/giofix", "vet", "./..."}) {
+				t.Fatalf("Android check must use patched Gio: %v", args)
+			}
+			args = args[2:4]
+		}
+		if name != "go" || len(args) != 2 || args[1] != "./..." {
+			t.Fatalf("unexpected check command: %s %v", name, args)
+		}
+		calls = append(calls, relative+":"+args[0])
 		return nil
 	}}
 	if err := engine.Check(context.Background(), "all"); err != nil {

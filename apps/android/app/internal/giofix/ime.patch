@@ -1,0 +1,232 @@
+diff --git a/app/GioView.java b/app/GioView.java
+index 7e03bb5..b64604f 100644
+--- a/app/GioView.java
++++ b/app/GioView.java
+@@ -411,7 +411,7 @@ public final class GioView extends SurfaceView implements Choreographer.FrameCal
+ 		editor.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+ 		editor.initialSelStart = imeToUTF16(nhandle, imeSelectionStart(nhandle));
+ 		editor.initialSelEnd = imeToUTF16(nhandle, imeSelectionEnd(nhandle));
+-		int selStart = editor.initialSelStart - snip.offset;
++		int selStart = editor.initialSelStart - imeToUTF16(nhandle, snip.offset);
+ 		editor.initialCapsMode = TextUtils.getCapsMode(snip.snippet, selStart, this.keyboardHint);
+ 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+ 			editor.setInitialSurroundingSubText(snip.snippet, imeToUTF16(nhandle, snip.offset));
+@@ -619,7 +619,7 @@ public final class GioView extends SurfaceView implements Choreographer.FrameCal
+ 			int selStart = imeSelectionStart(nhandle);
+ 			int selEnd = imeSelectionEnd(nhandle);
+ 			int before = selStart - imeToRunes(nhandle, imeToUTF16(nhandle, selStart) - beforeChars);
+-			int after = selEnd - imeToRunes(nhandle, imeToUTF16(nhandle, selEnd) - afterChars);
++			int after = imeToRunes(nhandle, imeToUTF16(nhandle, selEnd) + afterChars) - selEnd;
+ 			return deleteSurroundingTextInCodePoints(before, after);
+ 		}
+ 
+@@ -631,7 +631,7 @@ public final class GioView extends SurfaceView implements Choreographer.FrameCal
+ 		@Override public int getCursorCapsMode(int reqModes) {
+ 			Snippet snip = getSnippet();
+ 			int selStart = imeSelectionStart(nhandle);
+-			int off = imeToUTF16(nhandle, selStart - snip.offset);
++			int off = imeToUTF16(nhandle, selStart) - imeToUTF16(nhandle, snip.offset);
+ 			if (off < 0 || off > snip.snippet.length()) {
+ 				return 0;
+ 			}
+@@ -774,7 +774,14 @@ public final class GioView extends SurfaceView implements Choreographer.FrameCal
+ 			int selEnd = imeSelectionEnd(nhandle);
+ 			// Expanding in Java characters is ok.
+ 			imeSetSnippet(nhandle, selStart - beforeChars, selEnd + afterChars);
+-			return new SurroundingText(snip.snippet, imeToUTF16(nhandle, selStart), imeToUTF16(nhandle, selEnd), imeToUTF16(nhandle, snip.offset));
++			int offset = imeToUTF16(nhandle, snip.offset);
++			int start = imeToUTF16(nhandle, selStart) - offset;
++			int end = imeToUTF16(nhandle, selEnd) - offset;
++			// The cache may not cover the selection until the next Gio frame.
++			if (start < 0 || end > snip.snippet.length()) {
++				return null;
++			}
++			return new SurroundingText(snip.snippet, start, end, offset);
+ 		}
+ 	}
+ 
+diff --git a/app/android_ime_sync_test.go b/app/android_ime_sync_test.go
+new file mode 100644
+index 0000000..9866440
+--- /dev/null
++++ b/app/android_ime_sync_test.go
+@@ -0,0 +1,104 @@
++// SPDX-License-Identifier: Unlicense OR MIT
++
++package app
++
++import (
++	"image"
++	"testing"
++
++	"gioui.org/font"
++	"gioui.org/font/gofont"
++	"gioui.org/io/input"
++	"gioui.org/io/key"
++	"gioui.org/layout"
++	"gioui.org/op"
++	"gioui.org/text"
++	"gioui.org/unit"
++	"gioui.org/widget"
++)
++
++func TestAndroidInputConnectionKeepsComposition(t *testing.T) {
++	var r input.Router
++	var ops op.Ops
++	gtx := layout.Context{Ops: &ops, Source: r.Source(), Constraints: layout.Exact(image.Pt(300, 100))}
++	shaper := text.NewShaper(text.WithCollection(gofont.Collection()))
++	widget := new(widget.Editor)
++	widget.SetText("前😀 尾")
++	widget.SetCaret(3, 3)
++	gtx.Execute(key.FocusCmd{Tag: widget})
++	frame := func() {
++		ops.Reset()
++		widget.Layout(gtx, shaper, font.Font{}, unit.Sp(12), op.CallOp{}, op.CallOp{})
++		r.Frame(&ops)
++	}
++	frame()
++	r.Queue(key.SnippetEvent{Start: 3, End: 4})
++	frame()
++	none := key.Range{Start: -1, End: -1}
++	c, d := newTextInputTestEditor(editorState{EditorState: r.EditorState(), compose: none})
++	rng := func(start, end int) key.Range { return key.Range{Start: start, End: end} }
++	compose := func(s string, end int) {
++		c.androidReplace(imeRange(c.EditorState()), s)
++		c.SetComposingRegion(rng(3, end))
++		c.SetEditorSelection(rng(end, end))
++	}
++	for _, step := range []struct {
++		name, wantText  string
++		apply           func()
++		wantSel, region key.Range
++	}{
++		{"first preedit", "前😀 T尾", func() { compose("T", 4) }, rng(4, 4), rng(3, 4)},
++		{"expand surrounding cache", "前😀 T尾", func() { c.SetEditorSnippet(rng(0, 5)) }, rng(4, 4), rng(3, 4)},
++		{"replace preedit", "前😀 Te尾", func() { compose("Te", 5) }, rng(5, 5), rng(3, 5)},
++		{"replace twice in one batch", "前😀 Test尾", func() { compose("Tes", 6); compose("Test", 7) }, rng(7, 7), rng(3, 7)},
++		{"delete without a separate region event", "前😀 Tes尾", func() { c.androidReplace(rng(6, 7), "") }, rng(6, 6), rng(3, 6)},
++		{"predictive commit", "前😀 Tester 尾", func() { compose("Tester ", 10); c.SetComposingRegion(none) }, rng(10, 10), none},
++		{"reverse selection", "前😀 Tester 尾", func() { c.SetEditorSelection(rng(9, 3)) }, rng(9, 3), none},
++	} {
++		t.Run(step.name, func(t *testing.T) {
++			step.apply()
++			r.Queue(d.events...)
++			d.events = nil
++			frame()
++			old, got := c.EditorState(), r.EditorState()
++			if old.compose != step.region || old.Selection.Range != got.Selection.Range || got.Selection.Range != step.wantSel {
++				t.Fatalf("native range %v, editor selection %v (IME %v), want %v / %v", old.compose, got.Selection.Range, old.Selection.Range, step.region, step.wantSel)
++			}
++			if androidInputNeedsRestart(old.Snippet, got.Snippet) {
++				t.Fatalf("normal IME update would restart input: optimistic %+v, editor %+v", old.Snippet, got.Snippet)
++			}
++			if step.name == "expand surrounding cache" && got.Snippet.Text != step.wantText {
++				t.Fatalf("expanded snippet = %q, want %q", got.Snippet.Text, step.wantText)
++			}
++			if got := widget.Text(); got != step.wantText {
++				t.Fatalf("editor text = %q, want %q", got, step.wantText)
++			}
++			if got.Selection.CompositionBounds.Empty() != (step.region == none) {
++				t.Fatalf("editor composing bounds %v, want region %v", got.Selection.CompositionBounds, step.region)
++			}
++			c.w.imeState.EditorState = got
++		})
++	}
++}
++
++func TestAndroidInputConnectionRestartsOnActualTextCorrection(t *testing.T) {
++	snippet := func(start, end int, text string) key.Snippet {
++		return key.Snippet{Range: key.Range{Start: start, End: end}, Text: text}
++	}
++	for _, tc := range []struct {
++		name     string
++		old, new key.Snippet
++		want     bool
++	}{
++		{"read expanded surrounding text", snippet(2, 4, "😀T"), snippet(1, 5, "前😀Te"), false},
++		{"same-length normalized paste", snippet(0, 3, "A\nB"), snippet(0, 3, "A B"), true},
++		{"reject password paste", snippet(0, 3, "A\nB"), snippet(0, 0, ""), true},
++		{"programmatic change", snippet(2, 4, "😀T"), snippet(1, 5, "前😀te"), true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			if got := androidInputNeedsRestart(tc.old, tc.new); got != tc.want {
++				t.Fatalf("restart = %v, want %v", got, tc.want)
++			}
++		})
++	}
++}
+diff --git a/app/ime.go b/app/ime.go
+index b40a7ad..cd5786a 100644
+--- a/app/ime.go
++++ b/app/ime.go
+@@ -16,6 +16,33 @@ type editorState struct {
+ 	compose key.Range
+ }
+ 
++// androidInputNeedsRestart distinguishes an application-side text change
++// from fulfilling a request for more surrounding text. In the latter case
++// restarting the InputConnection would discard the IME's composing range.
++func androidInputNeedsRestart(old, new key.Snippet) bool {
++	if old == new {
++		return false
++	}
++	if new.Start > old.Start || new.End < old.End {
++		return true
++	}
++	if old.Start == old.End {
++		return false
++	}
++	return snippetSubstring(new, old.Range) != old.Text
++}
++
++// Android's deleteSurroundingText calls imeReplace without subsequently setting
++// the composition. Forward any range shift from the optimistic native state to
++// the widget too, so its underline and cursor anchor stay in sync.
++func (c *callbacks) androidReplace(r key.Range, text string) {
++	old := c.w.imeState.compose
++	c.EditorReplace(r, text)
++	if updated := c.w.imeState.compose; updated != old {
++		c.SetComposingRegion(updated)
++	}
++}
++
+ func shouldCancelComposition(old, new editorState) bool {
+ 	return old.Selection.Range != new.Selection.Range || !areSnippetsConsistent(old.Snippet, new.Snippet)
+ }
+diff --git a/app/os_android.go b/app/os_android.go
+index f020151..c522c4b 100644
+--- a/app/os_android.go
++++ b/app/os_android.go
+@@ -1129,7 +1129,7 @@ func Java_org_gioui_GioView_imeReplace(env *C.JNIEnv, class C.jclass, handle C.j
+ 	w := cgo.Handle(handle).Value().(*window)
+ 	r := key.Range{Start: int(start), End: int(end)}
+ 	text := goString(env, jtext)
+-	w.callbacks.EditorReplace(r, text)
++	w.callbacks.androidReplace(r, text)
+ }
+ 
+ //export Java_org_gioui_GioView_imeToRunes
+@@ -1148,15 +1148,20 @@ func Java_org_gioui_GioView_imeToUTF16(env *C.JNIEnv, class C.jclass, handle C.j
+ 
+ func (w *window) EditorStateChanged(old, new editorState) {
+ 	runInJVM(javaVM(), func(env *C.JNIEnv) {
+-		if old.Snippet != new.Snippet {
++		if androidInputNeedsRestart(old.Snippet, new.Snippet) {
+ 			callVoidMethod(env, w.view, gioView.restartInput)
+ 			return
+ 		}
+-		if old.Selection.Range != new.Selection.Range {
++		selectionChanged := old.Selection.Range != new.Selection.Range
++		compositionChanged := old.Selection.CompositionBounds != new.Selection.CompositionBounds
++		if selectionChanged {
++			// IME-originated selection changes are already reflected in old.
+ 			w.callbacks.SetComposingRegion(key.Range{Start: -1, End: -1})
++		}
++		if selectionChanged || compositionChanged || old.Snippet != new.Snippet {
+ 			callVoidMethod(env, w.view, gioView.updateSelection)
+ 		}
+-		if old.Selection.Transform != new.Selection.Transform || old.Selection.Caret != new.Selection.Caret {
++		if compositionChanged || old.Selection.Transform != new.Selection.Transform || old.Selection.Caret != new.Selection.Caret {
+ 			sel := new.Selection
+ 			m00, m01, m02, m10, m11, m12 := sel.Transform.Elems()
+ 			f := func(v float32) jvalue {

@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-var ErrAndroidUndecided = errors.New("Android UI framework is undecided; compare docs/android-options.md before adding a production module; no APK was built")
+var ErrAndroidUndecided = errors.New("Android UI framework is undecided; compare docs/客户端/安卓/界面框架选型.md before adding a production module; no APK was built")
 
 type AndroidDecision struct {
 	Status             string   `json:"status"`
@@ -46,10 +46,17 @@ func (e Engine) Check(ctx context.Context, scope string) error {
 			return fmt.Errorf("unknown check scope %q", scope)
 		}
 		for _, action := range []string{"test", "vet"} {
-			if e.Output != nil {
-				fmt.Fprintf(e.Output, "[%s] go %s ./...\n", name, action)
+			args := []string{action, "./..."}
+			if name == "android" {
+				if action == "test" {
+					args = append(args, "gioui.org/app")
+				}
+				args = append([]string{"run", "./internal/giofix"}, args...)
 			}
-			if err := e.Run(ctx, filepath.Join(e.Root, directory), hostEnvironment(), "go", action, "./..."); err != nil {
+			if e.Output != nil {
+				fmt.Fprintf(e.Output, "[%s] go %s\n", name, strings.Join(args, " "))
+			}
+			if err := e.Run(ctx, filepath.Join(e.Root, directory), hostEnvironment(), "go", args...); err != nil {
 				return err
 			}
 		}

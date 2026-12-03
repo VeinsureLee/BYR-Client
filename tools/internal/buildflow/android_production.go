@@ -60,7 +60,7 @@ func (e Engine) BuildAndroidProduction(ctx context.Context) (string, error) {
 	// system finishes the Activity without calling Gio's handler. Keep the
 	// legacy behavior until Gio ships OnBackInvokedCallback support.
 	gogioVersion := fmt.Sprintf("%s.%d", version, versionCode)
-	if err := e.Run(ctx, module, environment, "go", "tool", "gogio",
+	if err := e.Run(ctx, module, environment, "go", "run", "./internal/giofix", "tool", "gogio",
 		"-target", "android", "-arch", "arm64", "-minsdk", "24", "-targetsdk", "34",
 		"-appid", "cn.byr.bbs.byrclient", "-name", "BYR Client",
 		"-version", gogioVersion, "-icon", "resources/icon.png",
