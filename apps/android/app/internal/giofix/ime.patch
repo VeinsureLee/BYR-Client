@@ -1,50 +1,610 @@
 diff --git a/app/GioView.java b/app/GioView.java
-index 7e03bb5..b64604f 100644
 --- a/app/GioView.java
 +++ b/app/GioView.java
-@@ -411,7 +411,7 @@ public final class GioView extends SurfaceView implements Choreographer.FrameCal
- 		editor.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
- 		editor.initialSelStart = imeToUTF16(nhandle, imeSelectionStart(nhandle));
- 		editor.initialSelEnd = imeToUTF16(nhandle, imeSelectionEnd(nhandle));
--		int selStart = editor.initialSelStart - snip.offset;
-+		int selStart = editor.initialSelStart - imeToUTF16(nhandle, snip.offset);
- 		editor.initialCapsMode = TextUtils.getCapsMode(snip.snippet, selStart, this.keyboardHint);
- 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
- 			editor.setInitialSurroundingSubText(snip.snippet, imeToUTF16(nhandle, snip.offset));
-@@ -619,7 +619,7 @@ public final class GioView extends SurfaceView implements Choreographer.FrameCal
- 			int selStart = imeSelectionStart(nhandle);
- 			int selEnd = imeSelectionEnd(nhandle);
- 			int before = selStart - imeToRunes(nhandle, imeToUTF16(nhandle, selStart) - beforeChars);
--			int after = selEnd - imeToRunes(nhandle, imeToUTF16(nhandle, selEnd) - afterChars);
-+			int after = imeToRunes(nhandle, imeToUTF16(nhandle, selEnd) + afterChars) - selEnd;
- 			return deleteSurroundingTextInCodePoints(before, after);
- 		}
+@@ -22,6 +22,12 @@
+ import android.os.Handler;
+ import android.os.SystemClock;
+ import android.text.TextUtils;
++import android.text.Editable;
++import android.text.InputType;
++import android.text.TextWatcher;
++import android.widget.EditText;
++import android.widget.FrameLayout;
++import android.view.inputmethod.BaseInputConnection;
+ import android.text.Selection;
+ import android.text.SpannableStringBuilder;
+ import android.util.AttributeSet;
+@@ -41,16 +47,9 @@
+ import android.view.Window;
+ import android.view.WindowInsetsController;
+ import android.view.WindowManager;
+-import android.view.inputmethod.CorrectionInfo;
+-import android.view.inputmethod.CompletionInfo;
+ import android.view.inputmethod.CursorAnchorInfo;
+ import android.view.inputmethod.EditorInfo;
+-import android.view.inputmethod.ExtractedText;
+-import android.view.inputmethod.ExtractedTextRequest;
+-import android.view.inputmethod.InputConnection;
+ import android.view.inputmethod.InputMethodManager;
+-import android.view.inputmethod.InputContentInfo;
+-import android.view.inputmethod.SurroundingText;
+ import android.view.accessibility.AccessibilityNodeProvider;
+ import android.view.accessibility.AccessibilityNodeInfo;
+ import android.view.accessibility.AccessibilityEvent;
+@@ -66,7 +65,9 @@
+ 	private final float scrollXScale;
+ 	private final float scrollYScale;
+ 	private final AccessibilityManager accessManager;
+-	private int keyboardHint;
++	private int keyboardHint = InputType.TYPE_CLASS_TEXT;
++	private NativeEditor nativeEditor;
++	private boolean nativeInputActive;
  
-@@ -631,7 +631,7 @@ public final class GioView extends SurfaceView implements Choreographer.FrameCal
- 		@Override public int getCursorCapsMode(int reqModes) {
- 			Snippet snip = getSnippet();
- 			int selStart = imeSelectionStart(nhandle);
--			int off = imeToUTF16(nhandle, selStart - snip.offset);
-+			int off = imeToUTF16(nhandle, selStart) - imeToUTF16(nhandle, snip.offset);
- 			if (off < 0 || off > snip.snippet.length()) {
- 				return 0;
- 			}
-@@ -774,7 +774,14 @@ public final class GioView extends SurfaceView implements Choreographer.FrameCal
- 			int selEnd = imeSelectionEnd(nhandle);
- 			// Expanding in Java characters is ok.
- 			imeSetSnippet(nhandle, selStart - beforeChars, selEnd + afterChars);
--			return new SurroundingText(snip.snippet, imeToUTF16(nhandle, selStart), imeToUTF16(nhandle, selEnd), imeToUTF16(nhandle, snip.offset));
-+			int offset = imeToUTF16(nhandle, snip.offset);
-+			int start = imeToUTF16(nhandle, selStart) - offset;
-+			int end = imeToUTF16(nhandle, selEnd) - offset;
-+			// The cache may not cover the selection until the next Gio frame.
-+			if (start < 0 || end > snip.snippet.length()) {
-+				return null;
-+			}
-+			return new SurroundingText(snip.snippet, start, end, offset);
+ 	private long nhandle;
+ 
+@@ -405,36 +406,33 @@
  		}
  	}
  
+-	@Override public InputConnection onCreateInputConnection(EditorInfo editor) {
+-		Snippet snip = getSnippet();
+-		editor.inputType = this.keyboardHint;
+-		editor.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+-		editor.initialSelStart = imeToUTF16(nhandle, imeSelectionStart(nhandle));
+-		editor.initialSelEnd = imeToUTF16(nhandle, imeSelectionEnd(nhandle));
+-		int selStart = editor.initialSelStart - snip.offset;
+-		editor.initialCapsMode = TextUtils.getCapsMode(snip.snippet, selStart, this.keyboardHint);
+-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+-			editor.setInitialSurroundingSubText(snip.snippet, imeToUTF16(nhandle, snip.offset));
+-		}
+-		imeSetComposingRegion(nhandle, -1, -1);
+-		return new GioInputConnection();
++	void attachNativeEditor(FrameLayout layer) {
++		nativeEditor = new NativeEditor(getContext());
++		layer.addView(nativeEditor, new FrameLayout.LayoutParams(1, 1));
+ 	}
+ 
+ 	void setInputHint(int hint) {
+-		if (hint == this.keyboardHint) {
+-			return;
+-		}
+-		this.keyboardHint = hint;
+-		restartInput();
++		if (hint == keyboardHint) {
++			return;
++		}
++		keyboardHint = hint;
++		if (nativeInputActive) {
++			restartInput();
++		}
+ 	}
+ 
+ 	void showTextInput() {
+-		GioView.this.requestFocus();
+-		imm.showSoftInput(GioView.this, 0);
++		nativeInputActive = true;
++		nativeEditor.syncFromGio();
++		nativeEditor.requestFocus();
++		imm.showSoftInput(nativeEditor, 0);
+ 	}
+ 
+ 	void hideTextInput() {
++		nativeInputActive = false;
+ 		imm.hideSoftInputFromWindow(getWindowToken(), 0);
++		requestFocus();
++		nativeEditor.clearBuffer();
+ 	}
+ 
+ 	@Override protected boolean fitSystemWindows(Rect insets) {
+@@ -513,19 +511,20 @@
+ 	}
+ 
+ 	void restartInput() {
+-		imm.restartInput(this);
++		if (nativeInputActive) {
++			nativeEditor.syncFromGio();
++			imm.restartInput(nativeEditor);
++		}
+ 	}
+ 
+ 	void updateSelection() {
+-		int selStart = imeToUTF16(nhandle, imeSelectionStart(nhandle));
+-		int selEnd = imeToUTF16(nhandle, imeSelectionEnd(nhandle));
+-		int compStart = imeToUTF16(nhandle, imeComposingStart(nhandle));
+-		int compEnd = imeToUTF16(nhandle, imeComposingEnd(nhandle));
+-		imm.updateSelection(this, selStart, selEnd, compStart, compEnd);
++		if (nativeInputActive) {
++			nativeEditor.syncFromGio();
++		}
+ 	}
+ 
+ 	void updateCaret(float m00, float m01, float m02, float m10, float m11, float m12, float caretX, float caretTop, float caretBase, float caretBottom) {
+-		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
++		if (!nativeInputActive) {
+ 			return;
+ 		}
+ 		Matrix m = new Matrix();
+@@ -546,7 +545,7 @@
+ 			.setSelectionRange(imeToUTF16(nhandle, selStart), imeToUTF16(nhandle, selEnd))
+ 			.setInsertionMarkerLocation(caretX, caretTop, caretBase, caretBottom, 0)
+ 			.build();
+-		imm.updateCursorAnchorInfo(this, inf);
++		imm.updateCursorAnchorInfo(nativeEditor, inf);
+ 	}
+ 
+ 	static private native long onCreateView(GioView view);
+@@ -584,197 +583,144 @@
+ 	// imeToUTF16 converts the rune index into Java characters.
+ 	static private native int imeToUTF16(long handle, int runes);
+ 
+-	private class GioInputConnection implements InputConnection {
+-		private int batchDepth;
+-
+-		@Override public boolean beginBatchEdit() {
+-			batchDepth++;
+-			return true;
+-		}
+-
+-		@Override public boolean endBatchEdit() {
+-			batchDepth--;
+-			return batchDepth > 0;
+-		}
+-
+-		@Override public boolean clearMetaKeyStates(int states) {
+-			return false;
+-		}
+-
+-		@Override public boolean commitCompletion(CompletionInfo text) {
+-			return false;
+-		}
+-
+-		@Override public boolean commitCorrection(CorrectionInfo info) {
+-			return false;
+-		}
+-
+-		@Override public boolean commitText(CharSequence text, int cursor) {
+-			setComposingText(text, cursor);
+-			return finishComposingText();
+-		}
+-
+-		@Override public boolean deleteSurroundingText(int beforeChars, int afterChars) {
+-			// translate before and after to runes.
+-			int selStart = imeSelectionStart(nhandle);
+-			int selEnd = imeSelectionEnd(nhandle);
+-			int before = selStart - imeToRunes(nhandle, imeToUTF16(nhandle, selStart) - beforeChars);
+-			int after = selEnd - imeToRunes(nhandle, imeToUTF16(nhandle, selEnd) - afterChars);
+-			return deleteSurroundingTextInCodePoints(before, after);
+-		}
+-
+-		@Override public boolean finishComposingText() {
+-			imeSetComposingRegion(nhandle, -1, -1);
+-			return true;
+-		}
+-
+-		@Override public int getCursorCapsMode(int reqModes) {
+-			Snippet snip = getSnippet();
+-			int selStart = imeSelectionStart(nhandle);
+-			int off = imeToUTF16(nhandle, selStart - snip.offset);
+-			if (off < 0 || off > snip.snippet.length()) {
+-				return 0;
+-			}
+-			return TextUtils.getCapsMode(snip.snippet, off, reqModes);
+-		}
+-
+-		@Override public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+-			return null;
+-		}
+-
+-		@Override public CharSequence getSelectedText(int flags) {
+-			Snippet snip = getSnippet();
+-			int selStart = imeSelectionStart(nhandle);
+-			int selEnd = imeSelectionEnd(nhandle);
+-			String sub = snip.substringRunes(selStart, selEnd);
+-			return sub;
+-		}
+-
+-		@Override public CharSequence getTextAfterCursor(int n, int flags) {
+-			Snippet snip = getSnippet();
+-			int selStart = imeSelectionStart(nhandle);
+-			int selEnd = imeSelectionEnd(nhandle);
+-			// n are in Java characters, but in worst case we'll just ask for more runes
+-			// than wanted.
+-			imeSetSnippet(nhandle, selStart - n, selEnd + n);
+-			int start = selEnd;
+-			int end = imeToRunes(nhandle, imeToUTF16(nhandle, selEnd) + n);
+-			String ret = snip.substringRunes(start, end);
+-			return ret;
+-		}
+-
+-		@Override public CharSequence getTextBeforeCursor(int n, int flags) {
+-			Snippet snip = getSnippet();
+-			int selStart = imeSelectionStart(nhandle);
+-			int selEnd = imeSelectionEnd(nhandle);
+-			// n are in Java characters, but in worst case we'll just ask for more runes
+-			// than wanted.
+-			imeSetSnippet(nhandle, selStart - n, selEnd + n);
+-			int start = imeToRunes(nhandle, imeToUTF16(nhandle, selStart) - n);
+-			int end = selStart;
+-			String ret = snip.substringRunes(start, end);
+-			return ret;
+-		}
+-
+-		@Override public boolean performContextMenuAction(int id) {
+-			return false;
+-		}
+-
+-		@Override public boolean performEditorAction(int editorAction) {
+-			long eventTime = SystemClock.uptimeMillis();
+-			// Translate to enter key.
+-			onKeyEvent(nhandle, KeyEvent.KEYCODE_ENTER, '\n', true, eventTime);
+-			onKeyEvent(nhandle, KeyEvent.KEYCODE_ENTER, '\n', false, eventTime);
+-			return true;
+-		}
+-
+-		@Override public boolean performPrivateCommand(String action, Bundle data) {
+-			return false;
+-		}
+-
+-		@Override public boolean reportFullscreenMode(boolean enabled) {
+-			return false;
+-		}
+-
+-		@Override public boolean sendKeyEvent(KeyEvent event) {
+-			boolean pressed = event.getAction() == KeyEvent.ACTION_DOWN;
+-			onKeyEvent(nhandle, event.getKeyCode(), event.getUnicodeChar(), pressed, event.getEventTime());
+-			return true;
+-		}
+-
+-		@Override public boolean setComposingRegion(int startChars, int endChars) {
+-			int compStart = imeToRunes(nhandle, startChars);
+-			int compEnd = imeToRunes(nhandle, endChars);
+-			imeSetComposingRegion(nhandle, compStart, compEnd);
+-			return true;
+-		}
+-
+-		@Override public boolean setComposingText(CharSequence text, int relCursor) {
+-			int start = imeComposingStart(nhandle);
+-			int end = imeComposingEnd(nhandle);
+-			if (start == -1 || end == -1) {
+-				start = imeSelectionStart(nhandle);
+-				end = imeSelectionEnd(nhandle);
+-			}
+-			String str = text.toString();
+-			imeReplace(nhandle, start, end, str);
+-			int cursor = start;
+-			int runes = str.codePointCount(0, str.length());
+-			if (relCursor > 0) {
+-				cursor += runes;
+-				relCursor--;
+-			}
+-			imeSetComposingRegion(nhandle, start, start + runes);
+-
+-			// Move cursor.
+-			Snippet snip = getSnippet();
+-			cursor = imeToRunes(nhandle, imeToUTF16(nhandle, cursor) + relCursor);
+-			imeSetSelection(nhandle, cursor, cursor);
+-			return true;
+-		}
+-
+-		@Override public boolean setSelection(int startChars, int endChars) {
+-			int start = imeToRunes(nhandle, startChars);
+-			int end = imeToRunes(nhandle, endChars);
+-			imeSetSelection(nhandle, start, end);
+-			return true;
+-		}
+-
+-		/*@Override*/ public boolean requestCursorUpdates(int cursorUpdateMode) {
+-			// We always provide cursor updates.
+-			return true;
+-		}
+-
+-		/*@Override*/ public void closeConnection() {
+-		}
+-
+-		/*@Override*/ public Handler getHandler() {
+-			return null;
+-		}
+-
+-		/*@Override*/ public boolean commitContent(InputContentInfo info, int flags, Bundle opts) {
+-			return false;
+-		}
+-
+-		/*@Override*/ public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+-			if (after > 0) {
+-				int selEnd = imeSelectionEnd(nhandle);
+-				imeReplace(nhandle, selEnd, selEnd + after, "");
+-			}
+-			if (before > 0) {
+-				int selStart = imeSelectionStart(nhandle);
+-				imeReplace(nhandle, selStart - before, selStart, "");
+-			}
+-			return true;
+-		}
+-
+-		/*@Override*/ public SurroundingText getSurroundingText(int beforeChars, int afterChars, int flags) {
+-			Snippet snip = getSnippet();
+-			int selStart = imeSelectionStart(nhandle);
+-			int selEnd = imeSelectionEnd(nhandle);
+-			// Expanding in Java characters is ok.
+-			imeSetSnippet(nhandle, selStart - beforeChars, selEnd + afterChars);
+-			return new SurroundingText(snip.snippet, imeToUTF16(nhandle, selStart), imeToUTF16(nhandle, selEnd), imeToUTF16(nhandle, snip.offset));
++	// The native editor owns the IME's Editable. Gio continues to draw the
++	// field and receives replacements in rune coordinates.
++	private final class NativeEditor extends EditText {
++		private int configuredHint = -1;
++		private boolean syncing;
++		private boolean replacing;
++		private int editStart;
++		private int editEnd;
++
++		NativeEditor(Context context) {
++			super(context);
++			setAlpha(0);
++			setCursorVisible(false);
++			setLongClickable(false);
++			setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++				setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
++			}
++			addTextChangedListener(new TextWatcher() {
++				@Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {
++					bufferWillChange(text, start, count);
++				}
++				@Override public void onTextChanged(CharSequence text, int start, int before, int count) {
++					bufferChanged(text, start, count);
++				}
++				@Override public void afterTextChanged(Editable text) {
++					if (replacing) {
++						replacing = false;
++						publishSelection();
++					}
++				}
++			});
++			setOnEditorActionListener(new android.widget.TextView.OnEditorActionListener() {
++				@Override public boolean onEditorAction(android.widget.TextView view, int action, KeyEvent event) {
++					if (action != EditorInfo.IME_ACTION_DONE || nhandle == 0) {
++						return false;
++					}
++					long time = SystemClock.uptimeMillis();
++					onKeyEvent(nhandle, KeyEvent.KEYCODE_ENTER, '\n', true, time);
++					onKeyEvent(nhandle, KeyEvent.KEYCODE_ENTER, '\n', false, time);
++					return true;
++				}
++			});
++		}
++
++		void syncFromGio() {
++			if (nhandle == 0) {
++				return;
++			}
++			syncing = true;
++			try {
++				if (configuredHint != keyboardHint) {
++					configuredHint = keyboardHint;
++					boolean singleLine = (keyboardHint & InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0;
++					setSingleLine(singleLine);
++					setInputType(keyboardHint);
++					int action = singleLine ? EditorInfo.IME_ACTION_DONE : EditorInfo.IME_ACTION_NONE;
++					setImeOptions(action | EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
++				}
++				String text = imeSnippet(nhandle);
++				Editable current = getText();
++				if (!TextUtils.equals(current, text)) {
++					BaseInputConnection.removeComposingSpans(current);
++					current.replace(0, current.length(), text);
++				}
++				int first = Math.min(current.length(), Math.max(0, imeToUTF16(nhandle, imeSelectionStart(nhandle))));
++				int last = Math.min(current.length(), Math.max(0, imeToUTF16(nhandle, imeSelectionEnd(nhandle))));
++				if (first != getSelectionStart() || last != getSelectionEnd()) {
++					BaseInputConnection.removeComposingSpans(current);
++					Selection.setSelection(current, first, last);
++				}
++			} finally {
++				syncing = false;
++			}
++		}
++
++		void clearBuffer() {
++			syncing = true;
++			try {
++				BaseInputConnection.removeComposingSpans(getText());
++				getText().clear();
++			} finally {
++				syncing = false;
++			}
++		}
++
++		private boolean canPublish() {
++			return nativeInputActive && nhandle != 0 && !syncing;
++		}
++
++		private void bufferWillChange(CharSequence text, int start, int count) {
++			if (canPublish()) {
++				replacing = true;
++				editStart = Character.codePointCount(text, 0, start);
++				editEnd = editStart + Character.codePointCount(text, start, start + count);
++			}
++		}
++
++		private void bufferChanged(CharSequence text, int start, int count) {
++			if (canPublish() && replacing) {
++				imeReplace(nhandle, editStart, editEnd, text.subSequence(start, start + count).toString());
++			}
++		}
++
++		@Override protected void onSelectionChanged(int start, int end) {
++			super.onSelectionChanged(start, end);
++			publishSelection();
++		}
++
++		@Override public void onEndBatchEdit() {
++			super.onEndBatchEdit();
++			publishSelection();
++		}
++
++		private void publishSelection() {
++			if (!canPublish() || replacing) {
++				return;
++			}
++			Editable text = getText();
++			int first = getSelectionStart();
++			int last = getSelectionEnd();
++			if (text == null || first < 0 || last < 0) {
++				return;
++			}
++			int start = Character.codePointCount(text, 0, first);
++			int end = Character.codePointCount(text, 0, last);
++			if (start != imeSelectionStart(nhandle) || end != imeSelectionEnd(nhandle)) {
++				imeSetSelection(nhandle, start, end);
++			}
++			int composingStart = BaseInputConnection.getComposingSpanStart(text);
++			int composingEnd = BaseInputConnection.getComposingSpanEnd(text);
++			if (composingStart >= 0 && composingEnd >= 0) {
++				composingStart = Character.codePointCount(text, 0, composingStart);
++				composingEnd = Character.codePointCount(text, 0, composingEnd);
++			}
++			if (composingStart != imeComposingStart(nhandle) || composingEnd != imeComposingEnd(nhandle)) {
++				imeSetComposingRegion(nhandle, composingStart, composingEnd);
++			}
+ 		}
+ 	}
+ 
+diff --git a/app/GioActivity.java b/app/GioActivity.java
+--- a/app/GioActivity.java
++++ b/app/GioActivity.java
+@@ -29,6 +29,7 @@
+             view.setFocusableInTouchMode(true);
+ 
+             layer.addView(view);
++            view.attachNativeEditor(layer);
+             setContentView(layer);
+             onNewIntent(this.getIntent());
+ 	}
+diff --git a/app/window.go b/app/window.go
+--- a/app/window.go
++++ b/app/window.go
+@@ -245,9 +245,12 @@
+ 	}
+ 	w.semantic.uptodate = false
+ 	q := &w.queue
+-	switch q.TextInputState() {
++	textInputState := q.TextInputState()
++	switch textInputState {
+ 	case input.TextInputOpen:
+-		w.driver.ShowTextInput(true)
++		if runtime.GOOS != "android" {
++			w.driver.ShowTextInput(true)
++		}
+ 	case input.TextInputClose:
+ 		w.driver.ShowTextInput(false)
+ 	}
+@@ -266,6 +269,10 @@
+ 	if newState != oldState {
+ 		w.imeState = newState
+ 		w.driver.EditorStateChanged(oldState, newState)
++	}
++	if runtime.GOOS == "android" && textInputState == input.TextInputOpen {
++		// Android seeds its native buffer when it opens the keyboard.
++		w.driver.ShowTextInput(true)
+ 	}
+ 	if t, ok := q.WakeupTime(); ok {
+ 		w.setNextFrame(t)
+diff --git a/app/os_android.go b/app/os_android.go
+--- a/app/os_android.go
++++ b/app/os_android.go
+@@ -1041,23 +1041,13 @@
+ //export Java_org_gioui_GioView_imeSelectionStart
+ func Java_org_gioui_GioView_imeSelectionStart(env *C.JNIEnv, class C.jclass, handle C.jlong) C.jint {
+ 	w := cgo.Handle(handle).Value().(*window)
+-	sel := w.callbacks.EditorState().Selection
+-	start := sel.Start
+-	if sel.End < sel.Start {
+-		start = sel.End
+-	}
+-	return C.jint(start)
++	return C.jint(w.callbacks.EditorState().Selection.Start)
+ }
+ 
+ //export Java_org_gioui_GioView_imeSelectionEnd
+ func Java_org_gioui_GioView_imeSelectionEnd(env *C.JNIEnv, class C.jclass, handle C.jlong) C.jint {
+ 	w := cgo.Handle(handle).Value().(*window)
+-	sel := w.callbacks.EditorState().Selection
+-	end := sel.End
+-	if sel.End < sel.Start {
+-		end = sel.Start
+-	}
+-	return C.jint(end)
++	return C.jint(w.callbacks.EditorState().Selection.End)
+ }
+ 
+ //export Java_org_gioui_GioView_imeComposingStart
+@@ -1191,6 +1181,7 @@
+ 		TYPE_TEXT_VARIATION_PASSWORD      = 128
+ 		TYPE_TEXT_FLAG_CAP_SENTENCES      = 16384
+ 		TYPE_TEXT_FLAG_AUTO_CORRECT       = 32768
++		TYPE_TEXT_FLAG_MULTI_LINE         = 131072
+ 
+ 		TYPE_CLASS_NUMBER        = 2
+ 		TYPE_NUMBER_FLAG_DECIMAL = 8192
+@@ -1202,6 +1193,8 @@
+ 	runInJVM(javaVM(), func(env *C.JNIEnv) {
+ 		var m jvalue
+ 		switch mode {
++		case key.HintMultiline:
++			m = TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_MULTI_LINE
+ 		case key.HintText:
+ 			m = TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_AUTO_CORRECT | TYPE_TEXT_FLAG_CAP_SENTENCES
+ 		case key.HintNumeric:
+diff --git a/widget/editor.go b/widget/editor.go
+--- a/widget/editor.go
++++ b/widget/editor.go
+@@ -7,6 +7,7 @@
+ 	"image"
+ 	"io"
+ 	"math"
++	"runtime"
+ 	"strings"
+ 	"time"
+ 	"unicode"
+@@ -648,7 +649,12 @@
+ 	event, ok := e.processEvents(gtx)
+ 	e.updateIMEState(gtx)
+ 
+-	e.updateSnippet(gtx, e.ime.start, e.ime.end)
++	if runtime.GOOS == "android" && gtx.Focused(e) {
++		// The native Editable mirrors the complete focused document.
++		e.updateSnippet(gtx, 0, e.text.Len())
++	} else {
++		e.updateSnippet(gtx, e.ime.start, e.ime.end)
++	}
+ 	return event, ok
+ }
+ 
+@@ -761,7 +767,11 @@
+ 	defer clip.Rect(image.Rectangle{Max: visibleDims.Size}).Push(gtx.Ops).Pop()
+ 	pointer.CursorText.Add(gtx.Ops)
+ 	event.Op(gtx.Ops, e)
+-	key.InputHintOp{Tag: e, Hint: e.InputHint}.Add(gtx.Ops)
++	hint := e.InputHint
++	if runtime.GOOS == "android" && !e.SingleLine && hint == key.HintAny {
++		hint = key.HintMultiline
++	}
++	key.InputHintOp{Tag: e, Hint: hint}.Add(gtx.Ops)
+ 
+ 	e.scroller.Add(gtx.Ops)
+ 
+diff --git a/io/key/key.go b/io/key/key.go
+--- a/io/key/key.go
++++ b/io/key/key.go
+@@ -142,6 +142,8 @@
+ 	HintTelephone
+ 	// HintPassword hints that password input is expected. It may disable autocorrection and enable password autofill.
+ 	HintPassword
++	// HintMultiline hints that the keyboard should provide a newline key.
++	HintMultiline
+ )
+ 
+ // State is the state of a key during an event.
 diff --git a/app/android_ime_sync_test.go b/app/android_ime_sync_test.go
 new file mode 100644
 index 0000000..9866440
@@ -193,40 +753,3 @@ index b40a7ad..cd5786a 100644
  func shouldCancelComposition(old, new editorState) bool {
  	return old.Selection.Range != new.Selection.Range || !areSnippetsConsistent(old.Snippet, new.Snippet)
  }
-diff --git a/app/os_android.go b/app/os_android.go
-index f020151..c522c4b 100644
---- a/app/os_android.go
-+++ b/app/os_android.go
-@@ -1129,7 +1129,7 @@ func Java_org_gioui_GioView_imeReplace(env *C.JNIEnv, class C.jclass, handle C.j
- 	w := cgo.Handle(handle).Value().(*window)
- 	r := key.Range{Start: int(start), End: int(end)}
- 	text := goString(env, jtext)
--	w.callbacks.EditorReplace(r, text)
-+	w.callbacks.androidReplace(r, text)
- }
- 
- //export Java_org_gioui_GioView_imeToRunes
-@@ -1148,15 +1148,20 @@ func Java_org_gioui_GioView_imeToUTF16(env *C.JNIEnv, class C.jclass, handle C.j
- 
- func (w *window) EditorStateChanged(old, new editorState) {
- 	runInJVM(javaVM(), func(env *C.JNIEnv) {
--		if old.Snippet != new.Snippet {
-+		if androidInputNeedsRestart(old.Snippet, new.Snippet) {
- 			callVoidMethod(env, w.view, gioView.restartInput)
- 			return
- 		}
--		if old.Selection.Range != new.Selection.Range {
-+		selectionChanged := old.Selection.Range != new.Selection.Range
-+		compositionChanged := old.Selection.CompositionBounds != new.Selection.CompositionBounds
-+		if selectionChanged {
-+			// IME-originated selection changes are already reflected in old.
- 			w.callbacks.SetComposingRegion(key.Range{Start: -1, End: -1})
-+		}
-+		if selectionChanged || compositionChanged || old.Snippet != new.Snippet {
- 			callVoidMethod(env, w.view, gioView.updateSelection)
- 		}
--		if old.Selection.Transform != new.Selection.Transform || old.Selection.Caret != new.Selection.Caret {
-+		if compositionChanged || old.Selection.Transform != new.Selection.Transform || old.Selection.Caret != new.Selection.Caret {
- 			sel := new.Selection
- 			m00, m01, m02, m10, m11, m12 := sel.Transform.Elems()
- 			f := func(v float32) jvalue {
