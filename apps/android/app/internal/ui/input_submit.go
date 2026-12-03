@@ -74,7 +74,9 @@ func (a *App) applySingleLineIntent(gtx layout.Context, editor *widget.Editor, r
 
 	if !ok {
 		drainEditorUpdates(gtx, editor)
-		return legacySingleLineFallback(editor, before, selectionStart, selectionEnd, rejectLineBreaks, intent)
+		intent = legacySingleLineFallback(editor, before, selectionStart, selectionEnd, rejectLineBreaks, intent)
+		syncSingleLineSnippet(gtx, editor)
+		return intent
 	}
 	if batch.rejectedAny {
 		intent.Submitted = false
@@ -92,7 +94,18 @@ func (a *App) applySingleLineIntent(gtx layout.Context, editor *widget.Editor, r
 		}
 	}
 	drainEditorUpdates(gtx, editor)
+	syncSingleLineSnippet(gtx, editor)
 	return intent
+}
+
+func syncSingleLineSnippet(gtx layout.Context, editor *widget.Editor) {
+	if !gtx.Focused(editor) {
+		return
+	}
+	value := editor.Text()
+	gtx.Execute(key.SnippetCmd{Tag: editor, Snippet: key.Snippet{
+		Range: key.Range{Start: 0, End: len([]rune(value))}, Text: value,
+	}})
 }
 
 func runSingleLineBatch(gtx layout.Context, editor *widget.Editor, before string, selectionStart, selectionEnd int, rejectLineBreaks bool) (*singleLineBatch, bool) {
@@ -320,6 +333,9 @@ func forwardEditorEvent(gtx layout.Context, editor *widget.Editor, ev event.Even
 			break
 		}
 	}
+	state := router.EditorState()
+	gtx.Execute(key.SelectionCmd{Tag: editor, Range: state.Selection.Range, Caret: state.Selection.Caret, CompositionBounds: state.Selection.CompositionBounds})
+	gtx.Execute(key.SnippetCmd{Tag: editor, Snippet: state.Snippet})
 }
 
 // drainEditorUpdates lets the editor process events this helper does not own,
