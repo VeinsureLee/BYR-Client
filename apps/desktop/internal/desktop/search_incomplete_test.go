@@ -175,7 +175,7 @@ func TestDesktopSearchPartialFailureStates(t *testing.T) {
 			h.searchBodies = map[string]string{"Go": tc.goBody, "CS": tc.csBody}
 			h.mu.Unlock()
 			h.typeIn("搜索关键词", "needle")
-			h.click("开始搜索")
+			h.click("开始全站搜索")
 			h.view.Frame()
 			if h.app.searchIncomplete != tc.wantIncomplete || h.app.failed != tc.wantFailed {
 				t.Fatalf("state = incomplete:%t failed:%t message:%q results:%d",
@@ -367,7 +367,7 @@ func TestDesktopSameQueryResubmitFailureRetriesSubmittedQueryAfterDraftEdit(t *t
 	h.overrides = map[string]string{endpoint: "{invalid"}
 	h.gates = map[string]chan struct{}{endpoint: gate}
 	h.mu.Unlock()
-	if err := h.view.Click("开始搜索"); err != nil {
+	if err := h.view.Click("开始全站搜索"); err != nil {
 		t.Fatal(err)
 	}
 	h.waitFor(func() bool { return h.count("GET "+endpoint) >= before+2 })

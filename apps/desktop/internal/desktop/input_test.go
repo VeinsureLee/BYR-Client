@@ -68,7 +68,7 @@ func TestDesktopSearchInputPreservesMixedCaseSuffix(t *testing.T) {
 	h.typeIn("搜索关键词", query)
 	h.view.Type("-TailEN")
 	h.idle()
-	h.click("开始搜索")
+	h.click("开始全站搜索")
 
 	if count := h.count("GET /open/search/article.json"); count == 0 {
 		t.Fatal("search button did not issue a request")

@@ -62,6 +62,12 @@ func TestAndroidSearchIMEComposition(t *testing.T) {
 	f := newSubmitFixture(t, a)
 	f.focus(&a.searchEdit)
 	for _, text := range []string{"T", "Te", "Tes", "Test"} {
+		if text == "Te" {
+			f.insets.Bottom = 280
+		}
+		if text == "Test" {
+			f.insets.Bottom = 0
+		}
 		end := utf8.RuneCountInString(text)
 		oldEnd := end - 1
 		f.queue(
@@ -71,7 +77,7 @@ func TestAndroidSearchIMEComposition(t *testing.T) {
 			key.SelectionEvent{Start: end, End: end},
 		)
 		state := f.router.EditorState()
-		if got := a.searchEdit.Text(); got != text || state.Selection.Range != (key.Range{Start: end, End: end}) || state.Snippet.Text != text {
+		if got := a.searchEdit.Text(); got != text || state.Selection.Range != (key.Range{Start: end, End: end}) || state.Snippet.Text != text || !f.gtx.Focused(&a.searchEdit) {
 			t.Fatalf("composition %q: editor=%q selection=%v snippet=%q", text, got, state.Selection.Range, state.Snippet.Text)
 		}
 	}

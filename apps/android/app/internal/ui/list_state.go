@@ -14,6 +14,10 @@ type listKey struct {
 	Number int
 }
 
+func boardListKey(route Route) listKey {
+	return listKey{Page: PageBoard, Name: route.Name, Sub: route.Sub, Number: max(1, route.Number)}
+}
+
 func (a *App) mobileList(key listKey) *widget.List {
 	if a.listStates == nil {
 		a.listStates = make(map[listKey]*widget.List)

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"gioui.org/app"
 	"gioui.org/io/event"
 	"gioui.org/io/input"
 	"gioui.org/io/key"
@@ -21,6 +22,7 @@ type submitFixture struct {
 	app    *App
 	router input.Router
 	gtx    layout.Context
+	insets app.Insets
 }
 
 func newSubmitFixture(t *testing.T, a *App) *submitFixture {
@@ -37,8 +39,10 @@ func newSubmitFixture(t *testing.T, a *App) *submitFixture {
 }
 
 func (f *submitFixture) frame() {
-	f.gtx.Ops.Reset()
-	f.app.Layout(f.gtx)
+	f.app.LayoutFrame(f.gtx.Ops, app.FrameEvent{
+		Size: f.gtx.Constraints.Max, Insets: f.insets, Metric: f.gtx.Metric,
+		Source: f.gtx.Source, Now: time.Now(),
+	})
 	f.router.Frame(f.gtx.Ops)
 }
 

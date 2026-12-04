@@ -14,6 +14,7 @@ func TestPrivateMessageIMEComposition(t *testing.T) {
 	a.stack = []Route{{Page: PageMessages, Sub: "mail", Name: "contacts"}}
 	a.openMailCompose("bob", "", "", "send")
 	f := newSubmitFixture(t, a)
+	f.insets.Bottom = 240
 
 	for _, field := range []struct {
 		name   string

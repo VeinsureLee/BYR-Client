@@ -45,6 +45,12 @@ go run ./tools/dev build android
 输出 `dist/android/`：`BYR-Client-android-arm64.apk`、字体许可证与 `manifest.json`。
 构建需要 `ANDROID_HOME`（SDK）、NDK 和 JDK；正式签名密钥尚未配置。
 
+### 系统栏验收
+
+- 在浅色、深色和奶龙黄下，从标签页进入单栏主题或发帖页再返回：有底栏时，系统导航区和底栏同色；无底栏时，系统导航区使用页面背景色。状态栏跟随顶部表面。
+- 分别使用手势和三键导航，确认底栏按钮都在系统区域上方；在发帖页弹出和收起输入法，确认正文和提交操作仍可在可用区域内滚动到达。Android 7.x（API 24–25）的三键只能用白色图标，系统导航栏保留黑底以确保可读。
+- `internal/ui/insets_test.go` 用小屏、横向侧边三键、宽屏分栏和 IME inset 验证布局及窗口色。生产 Activity 的竖屏锁定不变。
+
 ## 技术探针（probes/gio/）
 
 离线验证中文输入、文本选择、长列表和自定义绘制，不登录、不访问论坛；继续作为

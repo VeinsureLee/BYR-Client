@@ -17,6 +17,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 
+	"github.com/VeinsureLee/BYR-Client/core/appearance"
 	"github.com/VeinsureLee/BYR-Client/core/application"
 	"github.com/VeinsureLee/BYR-Client/core/forum"
 	"github.com/VeinsureLee/BYR-Client/core/local"
@@ -69,10 +70,11 @@ func TestPreviewScreens(t *testing.T) {
 		t.Fatal(err)
 	}
 	const width, height = 420, 820
+	const captureWidth, captureHeight = 1000, 1000
 	// Keep one surface large enough for every capture size; a smaller
 	// framebuffer clips the wide screenshots even though layout used the full
 	// requested constraints.
-	w, err := headless.NewWindow(900, 1000)
+	w, err := headless.NewWindow(captureWidth, captureHeight)
 	if err != nil {
 		t.Skipf("headless renderer unavailable: %v", err)
 	}
@@ -80,6 +82,9 @@ func TestPreviewScreens(t *testing.T) {
 	var router input.Router
 	captureSize := func(name string, a *App, size image.Point, scales ...float32) {
 		t.Helper()
+		if size.X > captureWidth || size.Y > captureHeight {
+			t.Fatalf("capture %s at %v exceeds the renderer size %dx%d", name, size, captureWidth, captureHeight)
+		}
 		scale := float32(1)
 		if len(scales) > 0 {
 			scale = scales[0]
@@ -198,6 +203,26 @@ func TestPreviewScreens(t *testing.T) {
 	thread.thread = sampleThread()
 	thread.stack = []Route{{Page: PageHome}, {Page: PageThread, Name: "Go", ID: "42", Number: 1}}
 	capture("thread", thread)
+
+	// A direct thread route stays single-pane even at 960 dp. Include the
+	// loaded board snapshot and its session generation to show split reading.
+	split := previewAppWithCore(t)
+	defer split.Close()
+	source := &boardReadingSource{route: board.current(), board: board.board, generation: split.core.SessionInfo().Generation}
+	split.thread = sampleThread()
+	split.stack = []Route{{Page: PageHome}, source.route, {Page: PageThread, Name: "Go", ID: "42", Number: 1, readingFrom: source}}
+	wide := image.Pt(960, 900)
+	captureSize("reading-split-960", split, wide)
+	nailong := string(appearance.NailongYellow)
+	for _, tc := range []struct {
+		name string
+		mode int
+	}{{"light", 1}, {"dark", 2}} {
+		if err := split.core.UpdatePreferences(context.Background(), application.PreferencePatch{Theme: &tc.mode, ColorScheme: &nailong}); err != nil {
+			t.Fatal(err)
+		}
+		captureSize("reading-split-960-nailong-"+tc.name, split, wide)
+	}
 
 	longBody := previewApp(t)
 	longBodyThread := sampleThread()

@@ -323,76 +323,76 @@ func (a *App) hasLoadedThreadContent() bool {
 		a.threadLoadedRequest.Name == a.route.Name && a.threadLoadedRequest.ID == a.route.ID
 }
 
-func (a *App) threadView(c *ui.Context) {
-	ui.Row(c).FillWidth().Grow(1).MinWidth(0).Justify(ui.Center).Children(func() {
-		ui.Column(c).MaxWidth(760).Grow(1).MinWidth(0).FillHeight().Gap(12).Children(func() {
-			a.threadToolbar(c)
-			if len(a.thread.Articles) == 0 {
-				a.threadHeader(c)
-				emptyState(c, "message", "暂无帖子内容", "这个主题可能正在加载，或已被删除。")
-				a.finishRefreshFrame()
-				return
+func (a *App) threadView(c *ui.Context, width float32) {
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Gap(12).Children(func() {
+		a.threadToolbar(c)
+		if a.route.Page != "thread" {
+			return
+		}
+		if len(a.thread.Articles) == 0 {
+			a.threadHeader(c)
+			emptyState(c, "message", "暂无帖子内容", "这个主题可能正在加载，或已被删除。")
+			a.finishRefreshFrame()
+			return
+		}
+		key := a.threadListKey()
+		state := a.desktopListState(key)
+		state.Key = func(i int) any {
+			if i == 0 {
+				return "thread-header"
 			}
-			key := a.threadListKey()
-			state := a.desktopListState(key)
-			state.Key = func(i int) any {
-				if i == 0 {
-					return "thread-header"
-				}
-				if i > 0 && i-1 < len(a.thread.Articles) {
-					return string(a.thread.Articles[i-1].ID)
-				}
-				return i
+			if i > 0 && i-1 < len(a.thread.Articles) {
+				return string(a.thread.Articles[i-1].ID)
 			}
-			forceTop := a.threadForceTop
-			if forceTop {
+			return i
+		}
+		forceTop := a.threadForceTop
+		if forceTop {
+			a.threadAnchorID = ""
+			state.ScrollTo(0, ui.Start)
+		} else if first, last := state.Visible(); first >= 0 && first-1 < len(a.thread.Articles) && last >= first {
+			// Remember the row at the top before a width or font change
+			// reflows rows, then put that row back at the top. Row 0 is the
+			// complete thread header and has no article ID.
+			if first == 0 {
 				a.threadAnchorID = ""
+			} else {
+				a.threadAnchorID = string(a.thread.Articles[first-1].ID)
+			}
+		}
+		viewport := viewportKey{Width: width, Height: a.windowHeight, Scale: a.fontScale}
+		if !forceTop && a.threadViewport != viewport {
+			if a.threadAnchorID == "" {
 				state.ScrollTo(0, ui.Start)
-			} else if first, last := state.Visible(); first >= 0 && first-1 < len(a.thread.Articles) && last >= first {
-				// Remember the row at the top before a width or font change
-				// reflows rows, then put that row back at the top. Row 0 is the
-				// complete thread header and has no article ID.
-				if first == 0 {
-					a.threadAnchorID = ""
-				} else {
-					a.threadAnchorID = string(a.thread.Articles[first-1].ID)
-				}
-			}
-			width, height := c.Size()
-			viewport := viewportKey{Width: width, Height: height, Scale: a.fontScale}
-			if !forceTop && a.threadViewport != viewport {
-				if a.threadAnchorID == "" {
-					state.ScrollTo(0, ui.Start)
-				} else {
-					for index, article := range a.thread.Articles {
-						if string(article.ID) == a.threadAnchorID {
-							state.ScrollTo(index+1, ui.Start)
-							break
-						}
-					}
-				}
-			}
-			a.threadViewport = viewport
-			a.threadForceTop = false
-			if a.threadScrollPending && a.route.Sub != "" {
+			} else {
 				for index, article := range a.thread.Articles {
-					if string(article.ID) == a.route.Sub {
+					if string(article.ID) == a.threadAnchorID {
 						state.ScrollTo(index+1, ui.Start)
-						a.threadScrollPending = false
 						break
 					}
 				}
 			}
-			ui.List(c.Key(fmt.Sprintf("thread-%s-%s-%d", a.route.Name, a.route.ID, key.Number)), state, len(a.thread.Articles)+1, func(i int) {
-				if i == 0 {
-					a.threadHeader(c)
-					return
+		}
+		a.threadViewport = viewport
+		a.threadForceTop = false
+		if a.threadScrollPending && a.route.Sub != "" {
+			for index, article := range a.thread.Articles {
+				if string(article.ID) == a.route.Sub {
+					state.ScrollTo(index+1, ui.Start)
+					a.threadScrollPending = false
+					break
 				}
-				a.postView(c, i-1, a.thread.Articles[i-1])
-			}).FillWidth().Grow(1).Gap(12)
-			a.pager(c, a.thread.Pagination, a.pageNumber)
-			a.finishRefreshFrame()
-		})
+			}
+		}
+		ui.List(c.Key(fmt.Sprintf("thread-%s-%s-%d", a.route.Name, a.route.ID, key.Number)), state, len(a.thread.Articles)+1, func(i int) {
+			if i == 0 {
+				a.threadHeader(c)
+				return
+			}
+			a.postView(c, i-1, a.thread.Articles[i-1], width)
+		}).Label("帖子正文").FillWidth().Grow(1).Gap(12)
+		a.pager(c, a.thread.Pagination, a.pageNumber)
+		a.finishRefreshFrame()
 	})
 }
 
@@ -416,26 +416,36 @@ func (a *App) threadHeader(c *ui.Context) {
 		board = board + " · " + canonicalBoard
 	}
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-			if a.control(c, "版面："+board, "board", quiet).Clicked() {
-				a.navigate(Route{Page: "board", Name: a.threadBoard()}, true)
-			}
-			if bool(a.thread.IsTop) {
-				badge(c, "置顶", c.Theme().Warning)
-			}
-			if a.thread.ReplyCount > 0 {
-				meta := []string{fmt.Sprintf("%d 回复", a.thread.ReplyCount)}
-				if last := formatTime(a.thread.LastReplyTime); last != "" {
-					meta = append(meta, "最后回复 "+last)
-				}
-				ui.Text(c, strings.Join(meta, " · ")).
-					FontSize(a.textSize(c, 12)).FixedLineHeight(a.textSize(c, 18)).TextColor(c.Theme().TextMuted)
-			}
+		label := "版面：" + board
+		link := ui.ButtonBase(c).Label(label).Row().Gap(7).Padding(6, 8).MaxWidthPercent(100).
+			MinWidth(0).AlignSelf(ui.Start).AlignItems(ui.Center).Radius(8).TextColor(c.Theme().TextMuted)
+		if link.Hovered() {
+			link.Background(c.Theme().SurfaceHover).TextColor(c.Theme().Accent)
+		}
+		link.Children(func() {
+			ui.Icon(c, icons["board"]).Size(17, 17).Shrink(0)
+			ui.Text(c, label).MinWidth(0).MaxLines(1).Ellipsis("…")
 		})
+		if link.Clicked() {
+			a.navigate(Route{Page: "board", Name: canonicalBoard}, true)
+		}
 		title := a.threadTitle()
 		if title != "" {
 			ui.Text(c, title).FontSize(a.textSize(c, 26)).FontWeight(600).
 				FixedLineHeight(a.textSize(c, 34)).FillWidth().Selectable()
+		}
+		if bool(a.thread.IsTop) || a.thread.ReplyCount > 0 {
+			ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+				if bool(a.thread.IsTop) {
+					badge(c, "置顶", c.Theme().Warning)
+				}
+				if a.thread.ReplyCount > 0 {
+					a.threadMeta(c, fmt.Sprintf("%d 回复", a.thread.ReplyCount))
+					if last := formatTime(a.thread.LastReplyTime); last != "" {
+						a.threadMeta(c, "最后回复 "+last)
+					}
+				}
+			})
 		}
 	})
 }
@@ -528,21 +538,22 @@ func (a *App) collect() {
 	})
 }
 
-func (a *App) postView(c *ui.Context, index int, v forum.Article) {
+func (a *App) postView(c *ui.Context, index int, v forum.Article, width float32) {
+	const padding = 16
 	manage := bool(v.IsAdmin) || strings.EqualFold(string(v.Author.ID), a.Core.SessionInfo().Username)
 	model := a.threadModel(v)
 	postState := a.expandedPostState(a.threadListKey())
 	pinned := bool(v.IsTop)
 	expanded := postState[string(v.ID)]
 	collapsed := pinned && !expanded
-	ui.Column(c.Key("post-"+string(v.ID))).FillWidth().Padding(16).Gap(10).
+	ui.Column(c.Key("post-"+string(v.ID))).FillWidth().Padding(padding).Gap(10).
 		Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(12).Children(func() {
 		ui.Row(c).FillWidth().Gap(11).AlignItems(ui.Start).Children(func() {
 			a.avatar(c, v.Author, 38)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 					if v.Author.Anonymous() {
-						ui.Text(c, v.Author.DisplayName()).Bold()
+						ui.Text(c, v.Author.DisplayName()).Bold().MinWidth(0).MaxLines(1).Ellipsis("…")
 					} else {
 						a.authorName(c, v.Author)
 					}
@@ -553,15 +564,15 @@ func (a *App) postView(c *ui.Context, index int, v forum.Article) {
 						badge(c, "置顶", c.Theme().Warning)
 					}
 				})
-				meta := []string{fmt.Sprintf("#%d", v.Position)}
-				if t := formatTime(v.PostTime); t != "" {
-					meta = append(meta, t)
-				}
-				if model.replyPosition > 0 {
-					meta = append(meta, fmt.Sprintf("回复 #%d %s", model.replyPosition, model.replyAuthor))
-				}
-				ui.Text(c, strings.Join(meta, " · ")).FontSize(a.textSize(c, 12)).
-					FixedLineHeight(a.textSize(c, 18)).TextColor(c.Theme().TextMuted).MaxLines(1).Ellipsis("…")
+				ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+					a.threadMeta(c, fmt.Sprintf("#%d", v.Position))
+					if t := formatTime(v.PostTime); t != "" {
+						a.threadMeta(c, t)
+					}
+					if model.replyPosition > 0 {
+						a.threadMeta(c, fmt.Sprintf("回复 #%d %s", model.replyPosition, model.replyAuthor))
+					}
+				})
 			})
 		})
 		if pinned {
@@ -583,7 +594,7 @@ func (a *App) postView(c *ui.Context, index int, v forum.Article) {
 				ui.Text(c, "正文仍可阅读").FontSize(a.textSize(c, 12)).TextColor(c.Theme().TextMuted)
 			})
 		}
-		a.bodyPartsView(c, model.parts)
+		a.bodyPartsView(c, model.parts, max(0, width-2*padding-2)) // padding and border
 		ui.Divider(c)
 		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 			a.reactionDisabled(c, fmt.Sprintf("赞 %d", v.LikeSum), "like", bool(v.IsLiked), false, a.busy, func() {
@@ -614,14 +625,20 @@ func (a *App) postView(c *ui.Context, index int, v forum.Article) {
 	})
 }
 
+func (a *App) threadMeta(c *ui.Context, label string) {
+	ui.Text(c, label).MinWidth(0).MaxLines(1).Ellipsis("…").FontSize(a.textSize(c, 12)).
+		FixedLineHeight(a.textSize(c, 18)).TextColor(c.Theme().TextMuted)
+}
+
 func (a *App) authorName(c *ui.Context, u forum.User) {
-	e := ui.ButtonBase(c).Label("查看用户 " + u.DisplayName()).Padding(0).Radius(6).Disabled(a.busy)
+	e := ui.ButtonBase(c).Label("查看用户 " + u.DisplayName()).Padding(0).MinWidth(0).
+		MaxWidthPercent(100).Radius(6).Disabled(a.busy)
 	if e.Hovered() {
 		e.TextColor(c.Theme().Accent)
 	} else {
 		e.TextColor(c.Theme().Text)
 	}
-	e.Children(func() { ui.Text(c, u.DisplayName()).Bold() })
+	e.Children(func() { ui.Text(c, u.DisplayName()).Bold().MinWidth(0).MaxLines(1).Ellipsis("…") })
 	if e.Clicked() {
 		a.navigate(Route{Page: "user", Name: string(u.ID)}, true)
 	}

@@ -57,7 +57,13 @@ func (a *App) resetAccountUI() {
 	a.mailEditor = mailEditor{}
 	a.sections = nil
 	a.section = forum.Section{}
+	a.sectionCrumbs = nil
+	a.homeAllBoards = false
+	a.boardFilter = ""
 	a.board = forum.Board{}
+	a.boardLoadedRoute = Route{}
+	a.boardLoadedGeneration = 0
+	a.boardReading = nil
 	a.thread = forum.Thread{}
 	a.threadModels = nil
 	a.threadLoadedRoute = Route{}
@@ -88,6 +94,8 @@ func (a *App) resetAccountUI() {
 	a.vote = forum.Vote{}
 	a.bet = forum.Bet{}
 	a.pageError, a.message = "", ""
+	a.pageJump = ""
+	a.retryLoad = nil
 	a.historyNotice = ""
 	a.failed = false
 	a.back = nil

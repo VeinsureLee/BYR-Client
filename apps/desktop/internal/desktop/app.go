@@ -80,7 +80,12 @@ type App struct {
 	remember                bool
 	sections                []forum.Section
 	section                 forum.Section
+	sectionCrumbs           map[forum.Scalar]sectionCrumb
+	homeAllBoards           bool
 	board                   forum.Board
+	boardLoadedRoute        Route
+	boardLoadedGeneration   uint64
+	boardReading            *boardReading
 	thread                  forum.Thread
 	threadScrollPending     bool
 	articles                []forum.Article
@@ -284,23 +289,38 @@ func (a *App) scheduleNoticeExpiry(message string, serial uint64) {
 		})
 	})
 }
-func (a *App) navigate(r Route, push bool) {
+func (a *App) prepareNavigation() bool {
+	a.checkBoardReadingSession()
 	if a.busy && !a.cancelPageRead() {
-		return
+		return false
 	}
 	if a.threadRefreshClearSub {
 		a.threadRefreshClearSub = false
 		a.route.Sub = ""
 	}
 	a.cancelThreadPreflight()
-	if !a.saveDraft() {
-		return
+	return a.saveDraft()
+}
+
+func (a *App) navigate(r Route, push bool) bool {
+	if !a.prepareNavigation() {
+		return false
+	}
+	if from := a.boardReading; from != nil && (!push || len(a.back) == from.depth) {
+		// Moving on after returning to the source board ends that reading
+		// flow. Only a new selection from its list starts another one.
+		a.boardReading = nil
 	}
 	if push {
 		a.back = append(a.back, a.route)
 	} else {
 		a.back = nil
 	}
+	a.enterRoute(r)
+	return true
+}
+
+func (a *App) enterRoute(r Route) {
 	a.route = r
 	a.pageJump = ""
 	if a.route.Number < 1 {
@@ -314,6 +334,7 @@ func (a *App) navigate(r Route, push bool) {
 	a.imageView = ""
 	a.load()
 }
+
 func (a *App) showLoadedUser(name string, user forum.User) {
 	if a.busy || !a.saveDraft() {
 		return
@@ -331,18 +352,7 @@ func (a *App) showLoadedUser(name string, user forum.User) {
 }
 
 func (a *App) goBack() {
-	if a.busy && !a.cancelPageRead() {
-		return
-	}
-	if len(a.back) == 0 {
-		return
-	}
-	if a.threadRefreshClearSub {
-		a.threadRefreshClearSub = false
-		a.route.Sub = ""
-	}
-	a.cancelThreadPreflight()
-	if !a.saveDraft() {
+	if len(a.back) == 0 || !a.prepareNavigation() {
 		return
 	}
 	r := a.back[len(a.back)-1]
@@ -352,9 +362,19 @@ func (a *App) goBack() {
 	a.historyNotice = ""
 	a.pageError = ""
 	a.retryLoad = nil
+	if from := a.boardReading; from != nil && len(a.back) <= from.depth {
+		if len(a.back) == from.depth && r == from.route {
+			a.board, a.boardLoadedRoute, a.boardLoadedGeneration = from.board, r, from.generation
+			from.restoreFocus = true
+			a.failed = false
+			return
+		}
+		a.boardReading = nil
+	}
 	a.load()
 }
 func (a *App) View(c *ui.Context) {
+	a.checkBoardReadingSession()
 	p := a.Core.Preferences()
 	dark := p.Theme == 2 || (p.Theme == 0 && a.SystemDark != nil && a.SystemDark())
 	systemScale := c.Preferences().TextScale
@@ -512,10 +532,6 @@ func (a *App) page(c *ui.Context) {
 		a.loginView(c)
 	case "home":
 		a.homeView(c)
-	case "board":
-		a.boardView(c)
-	case "thread":
-		a.threadView(c)
 	case "top":
 		a.articleList(c, a.articles)
 	case "timeline":
@@ -575,7 +591,9 @@ func (a *App) refreshCurrent() {
 	}
 	a.route.Number = 1
 	a.pageJump = ""
-	a.route.Sub = ""
+	if a.route.Page != "home" {
+		a.route.Sub = ""
+	}
 	if a.route.Page == "board" || a.route.Page == "timeline" {
 		a.desktopListState(a.articleListKey()).ScrollTo(0, ui.Start)
 	}
@@ -588,32 +606,21 @@ func (a *App) load() {
 	p := forum.Page{Number: r.Number}
 	switch r.Page {
 	case "home":
-		selected := string(a.section.Name)
-		if r.Name != "" {
-			selected = r.Name
-		}
-		a.loadData("加载分区与版面", func(ctx context.Context) (func(), error) {
-			v, err := a.Core.LoadSections(ctx)
-			if err != nil {
-				return nil, err
-			}
-			if selected == "" && len(v.Sections) > 0 {
-				selected = string(v.Sections[0].Name)
-			}
-			var section forum.Section
-			if selected != "" {
-				section, err = a.Core.LoadSection(ctx, selected)
-				if err != nil {
-					return nil, err
-				}
-			}
-			return func() { a.sections = v.Sections; a.section = section; a.boards = section.Boards }, nil
-		})
+		a.loadHome(r)
 	case "board":
+		if from := a.boardReading; from != nil && len(a.back) <= from.depth {
+			a.boardReading = nil
+		}
 		a.board = forum.Board{Name: r.Name}
+		a.boardLoadedRoute = Route{}
+		generation := a.Core.SessionInfo().Generation
 		a.loadData("加载版面", func(ctx context.Context) (func(), error) {
 			v, err := a.Core.LoadBoard(ctx, r.Name, p)
-			return func() { a.board = v }, err
+			return func() {
+				if a.route == r && a.Core.SessionInfo().Generation == generation {
+					a.board, a.boardLoadedRoute, a.boardLoadedGeneration = v, r, generation
+				}
+			}, err
 		})
 	case "thread":
 		a.loadThread()
@@ -737,7 +744,7 @@ func (a *App) loginView(c *ui.Context) {
 				u, p, remember := a.username, a.password, a.remember
 				a.run("正在登录", func(ctx context.Context) (func(), error) {
 					err := a.Core.Login(ctx, u, p, remember)
-					return func() { a.password = ""; a.images = map[string]*imageEntry{}; a.navigate(Route{Page: "home"}, false) }, err
+					return a.resetAccountUI, err
 				})
 			}
 			if ui.Button(c, "网页登录诊断").Disabled(a.busy).Clicked() {
@@ -766,9 +773,11 @@ func (a *App) pager(c *ui.Context, p forum.Pagination, change func(int)) {
 	if a.route.Page == "thread" {
 		current = a.threadDisplayPage()
 	}
-	if current < 1 {
-		current = 1
-	}
+	a.pagerAt(c, p, current, change)
+}
+
+func (a *App) pagerAt(c *ui.Context, p forum.Pagination, current int, change func(int)) {
+	current = max(1, current)
 	ui.Row(c).Gap(12).Padding(4).Children(func() {
 		if ui.Button(c, "上一页").Disabled(a.busy || current <= 1).Clicked() {
 			change(current - 1)

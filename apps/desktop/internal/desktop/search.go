@@ -12,6 +12,10 @@ import (
 )
 
 func (a *App) loadSearch() {
+	if a.searchMode != "all" && a.searchMode != "user" {
+		a.notice("AI 搜索尚未配置，当前仅支持全站搜索和人物搜索")
+		return
+	}
 	query := strings.TrimSpace(a.searchQuery)
 	if query == "" {
 		a.notice("请输入搜索关键词")
@@ -148,6 +152,9 @@ func (a *App) retrySearch() {
 // displayed page until the new page commits. The editor draft, result page and
 // scroll position stay intact while the request waits or fails.
 func (a *App) refreshSearch() {
+	if a.searchMode == "ai" {
+		return
+	}
 	if a.searchMode == "user" || !a.searchHasRun || a.searchSubmittedQuery == "" {
 		a.refreshing = true
 		a.loadSearch()
@@ -199,7 +206,7 @@ func (a *App) searchClearControl(c *ui.Context) {
 // before clearing search state, so a delayed success, error or refresh notice
 // cannot land on the new mode.
 func (a *App) switchSearchMode(mode string) {
-	if (mode != "all" && mode != "user") || a.searchMode == mode {
+	if (mode != "all" && mode != "user" && mode != "ai") || a.searchMode == mode {
 		return
 	}
 	if a.cancel != nil {
@@ -230,27 +237,31 @@ func (a *App) switchSearchMode(mode string) {
 }
 
 func (a *App) searchView(c *ui.Context) {
+	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+		a.searchModeTab(c, "ai", "AI 搜索")
+		a.searchModeTab(c, "all", "全站搜索")
+		a.searchModeTab(c, "user", "人物")
+	})
 	user := a.searchMode == "user"
-	ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).
-		Padding(0, 0).Children(func() {
-		if a.control(c, "全站搜索", "search", buttonToneForSearch(!user)).Clicked() {
-			a.switchSearchMode("all")
-		}
-		if a.control(c, "人物", "user", buttonToneForSearch(user)).Clicked() {
-			a.switchSearchMode("user")
-		}
+	placeholder, submitLabel := "标题关键词", "开始全站搜索"
+	switch a.searchMode {
+	case "ai":
+		placeholder, submitLabel = "描述你想找的内容", "开始 AI 搜索"
+	case "user":
+		placeholder, submitLabel = "用户名或论坛 ID", "查找人物"
+	}
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 		a.themedTextInput(c, &a.searchQuery).Label("搜索关键词").
-			Placeholder(func() string {
-				if user {
-					return "用户名或论坛 ID"
-				}
-				return "标题关键词"
-			}()).Grow(1).Disabled(a.busy)
+			Placeholder(placeholder).Grow(1).Disabled(a.busy)
 		if strings.TrimSpace(a.searchQuery) != "" {
 			a.searchClearControl(c)
 		}
-		a.action(c, "开始搜索", "search", filled, a.loadSearch)
+		a.action(c, submitLabel, "search", filled, a.loadSearch)
 	})
+	if a.searchMode == "ai" {
+		emptyState(c, "search", "AI 搜索尚未配置", "此入口已保留，接入后可用自然语言描述检索内容。")
+		return
+	}
 	if !a.searchHasRun {
 		if a.busy {
 			emptyState(c, "search", "正在搜索…", "请稍候，搜索结果会显示在这里。")
@@ -328,9 +339,24 @@ func (a *App) searchIncompleteEmpty(c *ui.Context) {
 	})
 }
 
-func buttonToneForSearch(active bool) buttonTone {
-	if active {
-		return selected
+// searchModeTab is a rounded chip mirroring Android's module tabs: the selected
+// mode uses the accent selection tint, others use a quiet surface fill.
+func (a *App) searchModeTab(c *ui.Context, mode, label string) {
+	active := a.searchMode == mode
+	e := ui.ButtonBase(c.Key("search-mode:"+mode)).Label(label).Row().
+		AlignItems(ui.Center).Justify(ui.Center).Padding(7, 14).Radius(16).
+		MinWidth(0).MinHeight(36).Selected(active)
+	bg, fg := c.Theme().SurfaceHover, c.Theme().TextMuted
+	switch {
+	case active:
+		bg, fg = accentSurface(c), c.Theme().Accent
+	case e.Hovered():
+		bg = c.Theme().SurfacePressed
 	}
-	return quiet
+	e.Background(bg).TextColor(fg).Children(func() {
+		ui.Text(c, label).FontSize(a.textSize(c, 13)).FontWeight(500).SingleLine()
+	})
+	if e.Clicked() {
+		a.switchSearchMode(mode)
+	}
 }

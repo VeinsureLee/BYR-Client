@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/VeinsureLee/BYR-Client/apps/desktop/internal/bootstrap"
+	"github.com/VeinsureLee/BYR-Client/core/appearance"
 	"github.com/VeinsureLee/BYR-Client/core/application"
 	"github.com/VeinsureLee/BYR-Client/core/forum"
 	"github.com/VeinsureLee/BYR-Client/core/local"
@@ -350,14 +351,43 @@ func TestCaptureMigratedScreens(t *testing.T) {
 	}
 	capture("login")
 	h.login()
-	h.click("校园")
 	capture("boards")
+	h.mu.Lock()
+	h.overrides = map[string]string{
+		"/open/board/Go.json": strings.NewReplacer(
+			`"主题 0"`, `"测试主题"`, `"主题 1"`, `"Go 并发编程交流"`,
+			`"主题 2"`, `"分享一个跨平台项目"`, `"主题 3"`, `"新手入门资料汇总"`,
+		).Replace(boardFixture(6)),
+	}
+	h.mu.Unlock()
 	h.click("Go 讨论 · Go")
 	h.click("测试主题")
 	capture("thread")
+	for _, width := range []int{1031, 1032, 1100, 1440} {
+		h.view.SetSize(width, 760)
+		capture(fmt.Sprintf("reading-%d", width))
+	}
+	h.view.SetSize(1100, 760)
+	original := h.app.Core.Preferences()
+	nailong := string(appearance.NailongYellow)
+	for _, tc := range []struct {
+		name string
+		mode int
+	}{{"light", 1}, {"dark", 2}} {
+		if err := h.app.Core.UpdatePreferences(context.Background(), application.PreferencePatch{Theme: &tc.mode, ColorScheme: &nailong}); err != nil {
+			t.Fatal(err)
+		}
+		capture("reading-1100-nailong-" + tc.name)
+	}
+	h.click("专注阅读")
+	capture("reading-1100-nailong-dark-focus")
+	if err := h.app.Core.UpdatePreferences(context.Background(), application.PreferencePatch{Theme: &original.Theme, ColorScheme: &original.ColorScheme}); err != nil {
+		t.Fatal(err)
+	}
+	h.view.SetSize(1200, 900)
 	h.goTo(Route{Page: "search"})
 	h.typeIn("搜索关键词", "北邮")
-	h.click("开始搜索")
+	h.click("开始全站搜索")
 	capture("search")
 	h.goTo(Route{Page: "contacts"})
 	h.app.contacts = nil
@@ -648,7 +678,7 @@ func TestDesktopUserSearchOpensExactProfile(t *testing.T) {
 	h.goTo(Route{Page: "search"})
 	h.typeIn("搜索关键词", "bob")
 	h.click("人物")
-	h.click("开始搜索")
+	h.click("查找人物")
 
 	if h.app.route.Page != "user" {
 		t.Fatalf("user search page = %q, want user", h.app.route.Page)
@@ -669,7 +699,7 @@ func TestDesktopEmptyUserSearchDoesNotRequest(t *testing.T) {
 	h.login()
 	h.goTo(Route{Page: "search"})
 	h.click("人物")
-	h.click("开始搜索")
+	h.click("查找人物")
 
 	if got := h.count("GET /open/user/query/bob.json"); got != 0 {
 		t.Fatalf("empty user search requests = %d, want zero", got)
@@ -754,22 +784,24 @@ func TestRealResponseFailureIsVisibleAndRetryLoadsSamePage(t *testing.T) {
 }
 
 func TestLoggedInContentFitsNativeWindowSizes(t *testing.T) {
-	for _, size := range [][2]int{{1100, 760}, {960, 480}, {1200, 900}} {
+	for _, size := range [][2]int{{720, 480}, {999, 600}, {1000, 600}, {1100, 760}} {
 		for _, scale := range []float32{1, 1.25, 1.5, 2} {
 			t.Run(fmt.Sprintf("%dx%d-scale%.2f", size[0], size[1], scale), func(t *testing.T) {
 				h := newHarness(t)
 				h.view.SetSize(size[0], size[1])
 				h.view.SetScale(scale)
 				h.login()
-				contentLeft := h.app.navWidth()
-				for _, page := range []string{"home", "top", "compose", "contacts", "self", "settings"} {
-					h.goTo(Route{Page: Page(page)})
+				for _, page := range []Page{"home", "top", "compose", "contacts", "self", "settings"} {
+					h.goTo(Route{Page: page})
+					contentWidth := h.app.workspaceWidth(pageWidthLimit(page))
+					contentLeft := (h.app.windowWidth - contentWidth) / 2
+					contentRight := contentLeft + contentWidth
 					label := h.app.title()
 					if page == "settings" {
 						label = "外观"
 					}
 					r, ok := h.view.Find(label)
-					if !ok || r.X < contentLeft || r.Y < 0 || r.W <= 0 || r.H <= 0 || r.X+r.W > float32(size[0])+1 || r.Y+r.H > float32(size[1])+1 {
+					if !ok || r.X < contentLeft-1 || r.Y < 0 || r.W <= 0 || r.H <= 0 || r.X+r.W > contentRight+1 || r.Y+r.H > h.app.windowHeight+1 {
 						t.Errorf("page %s has invisible content %q at %+v, found %t", page, label, r, ok)
 					}
 				}
@@ -830,7 +862,6 @@ func TestDesktopNoticeExpiresAutomatically(t *testing.T) {
 func TestLoginBrowseReplyAndDraftLifecycle(t *testing.T) {
 	h := newHarness(t)
 	h.login()
-	h.click("校园")
 	h.click("Go 讨论 · Go")
 	h.click("测试主题")
 	h.has("你好 北邮")
@@ -877,26 +908,29 @@ func TestHomeShowsSubsectionCardsInBoardPane(t *testing.T) {
 	h := newHarness(t)
 	h.login()
 	h.has("Go 讨论 · Go")
-	// The subsection appears as a navigable card in the board pane, not in
-	// the sidebar, and its boards load only after entering it.
+	// Child sections are entered from the directory; their boards do not
+	// render until the child is selected.
 	h.has("进入子分区 院系")
 	if h.view.HasText("计算机学院 · CS") {
 		t.Fatal("subsection boards leaked before entering the subsection")
 	}
 	h.click("进入子分区 院系")
 	h.has("计算机学院 · CS")
-	h.has("校园 > 院系 · 1 个版面")
+	h.has("校园 > 院系")
 	if h.app.section.Name != "1" || len(h.app.boards) != 1 {
 		t.Fatalf("subsection not entered: %+v", h.app.section)
 	}
+	h.click("选择分区")
 	h.click("返回上级分区")
+	h.has("Go 讨论 · Go")
+	h.click("选择分区")
+	h.click("校园")
 	h.has("Go 讨论 · Go")
 }
 
 func TestThreadReactionsCollectionAndQuoteMatchReference(t *testing.T) {
 	h := newHarness(t)
 	h.login()
-	h.click("校园")
 	h.click("Go 讨论 · Go")
 	h.click("测试主题")
 	h.has("赞 2")
@@ -1072,11 +1106,12 @@ func TestSearchFavoritesAndAllMigratedScreens(t *testing.T) {
 	h.login()
 	h.goTo(Route{Page: "search"})
 	h.has("全站搜索")
-	if h.view.HasText("AI 搜索") || h.view.HasText("敬请期待") {
-		t.Fatalf("search page still has oversized/redundant header content: %q", h.view.Texts())
+	h.has("AI 搜索")
+	if h.view.HasText("敬请期待") {
+		t.Fatalf("search page still has stale placeholder content: %q", h.view.Texts())
 	}
 	h.typeIn("搜索关键词", "测试")
-	h.click("开始搜索")
+	h.click("开始全站搜索")
 	h.has("测试主题")
 	if n := h.count("GET /open/search/article.json"); n < 1 {
 		t.Fatalf("search requests = %d", n)

@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gioui.org/app"
 	"gioui.org/font"
 	"gioui.org/font/opentype"
 	"gioui.org/io/clipboard"
@@ -70,17 +69,21 @@ type Route struct {
 	ID     string
 	Sub    string
 	Number int
+
+	// Only set by a selection from a rendered board list. It travels with
+	// the thread route (including when Home saves its back stack).
+	readingFrom *boardReadingSource
 }
 
 type invalidator interface{ Invalidate() }
-type systemBarColorSetter interface{ SetSystemBarColor(color.NRGBA) }
 
 type App struct {
-	window  invalidator
-	version string
-	theme   *material.Theme
-	palette appearance.Palette
-	icons   map[string]*widget.Icon
+	window     invalidator
+	version    string
+	theme      *material.Theme
+	palette    appearance.Palette
+	icons      map[string]*widget.Icon
+	systemBars systemBarColors
 
 	updates chan func()
 	ctx     context.Context
@@ -168,7 +171,6 @@ type App struct {
 	threadMedia          map[listKey]uint64
 	mediaGeneration      uint64
 	imageCacheGeneration uint64
-	wideLayout           bool
 	threadVote           *forum.Vote
 	threadBet            *forum.Bet
 
@@ -306,15 +308,8 @@ func New(window invalidator) (*App, error) {
 		}
 		a.icons[name] = icon
 	}
+	a.syncSystemBars(a.backgroundBars())
 	return a, nil
-}
-
-// layoutWithFrameInsets mirrors the production frame contract for deterministic
-// tests. The Android entry point still owns the real op list and calls
-// app.NewContext directly for every FrameEvent.
-func layoutWithFrameInsets(event app.FrameEvent) layout.Context {
-	var ops op.Ops
-	return app.NewContext(&ops, event)
 }
 
 func (a *App) SetVersion(v string) { a.version = v }
@@ -657,11 +652,21 @@ func (a *App) back() {
 			return
 		}
 	}
+	source := a.readingFromBoard()
+	a.stack[len(a.stack)-1] = Route{}
 	a.stack = a.stack[:len(a.stack)-1]
 	route := a.current()
-	a.clearRouteModel(route)
 	a.failed = false
 	a.message = ""
+	if source != nil {
+		// The source list was already loaded. Its route-keyed scroll and
+		// pinned state are shared with the left pane, not reset on return.
+		a.board = source.board
+		a.pinnedExpanded = a.boardPinnedExpanded(route)
+		a.window.Invalidate()
+		return
+	}
+	a.clearRouteModel(route)
 	a.post(func() {
 		if a.current() == route && !a.busy {
 			a.restoreRoute(route)
@@ -899,9 +904,6 @@ func (a *App) applyTheme() {
 			a.dark = dark
 			a.colorScheme = schemeID
 			a.setPalette(scheme, dark)
-			if setter, ok := a.window.(systemBarColorSetter); ok {
-				setter.SetSystemBarColor(a.palette.Background)
-			}
 		}
 	}
 }
@@ -927,7 +929,7 @@ func (a *App) syncPageState() {
 			a.resetThreadExpanded(r)
 		}
 		if r.Page == PageBoard {
-			a.resetBoardPinnedExpanded(r)
+			a.pinnedExpanded = a.boardPinnedExpanded(r)
 		}
 		if r.Page == PageHome {
 			a.homeList = widget.List{List: layout.List{Axis: layout.Vertical}}
@@ -935,14 +937,19 @@ func (a *App) syncPageState() {
 	}
 }
 
-func (a *App) Layout(gtx layout.Context) (dims layout.Dimensions) {
+func (a *App) Layout(gtx layout.Context) layout.Dimensions {
+	dims, _ := a.layout(gtx)
+	return dims
+}
+
+func (a *App) layout(gtx layout.Context) (dims layout.Dimensions, bars systemBarColors) {
 	defer func() {
 		if r := recover(); r != nil {
 			// Draw the recovery screen on a clean frame: the ops of the
 			// panicking frame can be partially clipped or unbalanced.
 			a.renderPanic = fmt.Sprintf("%v", r)
 			a.window.Invalidate()
-			dims = layout.Dimensions{}
+			dims, bars = layout.Dimensions{}, systemBarColors{}
 		}
 	}()
 	a.drain()
@@ -962,8 +969,9 @@ func (a *App) Layout(gtx layout.Context) (dims layout.Dimensions) {
 		a.syncPageState()
 		a.applyHomeSnapshotAfterLayout()
 	}
+	bars = a.backgroundBars()
 	if a.renderPanic != "" {
-		return a.recoveryPage(gtx)
+		return a.recoveryPage(gtx), bars
 	}
 	a.handleSystemBack(gtx)
 	// The window supplies exact constraints; children must not inherit the
@@ -972,81 +980,64 @@ func (a *App) Layout(gtx layout.Context) (dims layout.Dimensions) {
 	gtx.Constraints.Min = image.Point{}
 	paint.Fill(gtx.Ops, a.theme.Bg)
 	if a.initErr != "" {
-		return a.errorPage(gtx)
+		return a.errorPage(gtx), bars
 	}
 	if !a.ready {
-		return a.loadingPage(gtx, "正在启动客户端…")
+		return a.loadingPage(gtx, "正在启动客户端…"), bars
 	}
 	if a.imageViewer != "" {
-		return a.imageViewerLayout(gtx)
+		return a.imageViewerLayout(gtx), systemBarColors{status: imageViewerBackdrop, navigation: imageViewerBackdrop}
 	}
 	if len(a.stack) == 0 {
 		a.stack = []Route{{Page: PageLogin}}
 	}
-	widthDP := float32(gtx.Constraints.Max.X)
-	if gtx.Metric.PxPerDp > 0 {
-		widthDP /= gtx.Metric.PxPerDp
-	}
-	a.wideLayout = widthDP >= 600
-	margin := unit.Dp(16)
-	if widthDP < 360 {
-		margin = unit.Dp(12)
-	}
-	if a.wideLayout {
-		margin = unit.Dp(24)
-	}
-	pageBody := func(gtx layout.Context) layout.Dimensions {
-		return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: margin, Right: margin}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			if !a.wideLayout {
-				return a.sectionSwipeLayout(gtx, a.page)
-			}
-			maxW := gtx.Dp(unit.Dp(700))
-			if gtx.Constraints.Max.X <= maxW {
-				return a.sectionSwipeLayout(gtx, a.page)
-			}
-			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				gtx.Constraints.Min.X = 0
-				gtx.Constraints.Max.X = maxW
-				return a.sectionSwipeLayout(gtx, a.page)
-			})
-		})
-	}
-	column := func(gtx layout.Context, bottom bool) layout.Dimensions {
+	bars.status = a.palette.Surface
+	wide := gtx.Constraints.Max.X >= gtx.Dp(600)
+	column := func(gtx layout.Context) layout.Dimensions {
+		source := a.readingFromBoard()
+		left, right := readingPaneWidths(gtx)
+		split := source != nil && left > 0
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(a.topBar),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if a.message == "" || a.busy && !a.showLoading() {
+				if split || a.message == "" || a.busy && !a.showLoading() {
 					return layout.Dimensions{}
 				}
 				return a.statusBar(gtx)
 			}),
-			layout.Flexed(1, pageBody),
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				if split {
+					return a.readingSplit(gtx, source, left, right)
+				}
+				return layoutPageBody(gtx, a.current().Page, func(gtx layout.Context) layout.Dimensions {
+					return a.sectionSwipeLayout(gtx, a.page)
+				})
+			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				page := a.current()
-				if !bottom || page.Page == PageLogin || page.Page == PageCompose ||
-					page.Page == PageThread || page.Page == PageSection && page.Sub == "pick" ||
-					page.Page == PageAccounts && (a.core == nil || !a.core.SessionInfo().Authenticated) {
+				if wide || !a.showsBottomNav(a.current()) {
 					return layout.Dimensions{}
 				}
-				return a.bottomNav(gtx)
+				dims := a.bottomNav(gtx)
+				if dims.Size.Y > 0 {
+					bars.navigation = a.palette.Surface
+				}
+				return dims
 			}),
 		)
 	}
 	var bodyDims layout.Dimensions
-	if a.wideLayout {
+	if wide {
 		bodyDims = layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 			layout.Rigid(a.navigationRail),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				size := image.Pt(gtx.Dp(unit.Dp(1)), gtx.Constraints.Max.Y)
+				size := image.Pt(gtx.Dp(1), gtx.Constraints.Max.Y)
 				paint.FillShape(gtx.Ops, a.palette.Border, clip.Rect(image.Rectangle{Max: size}).Op())
 				return layout.Dimensions{Size: size}
 			}),
-			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				return column(gtx, false)
-			}),
+			layout.Flexed(1, column),
 		)
 	} else {
-		bodyDims = column(gtx, true)
+		bodyDims = column(gtx)
 	}
 	if a.confirmation != nil {
 		a.confirmationOverlay(gtx)
@@ -1055,7 +1046,55 @@ func (a *App) Layout(gtx layout.Context) (dims layout.Dimensions) {
 	// ends; otherwise a swipe during the first loading moment reaches Android
 	// with no handler and finishes the activity.
 	a.handleSystemBack(gtx)
-	return bodyDims
+	return bodyDims, bars
+}
+
+// layoutPageBody sizes the content column before applying page-specific limits.
+// On wider windows the caller has already reserved space for the navigation rail.
+func layoutPageBody(gtx layout.Context, page Page, content layout.Widget) layout.Dimensions {
+	width := float32(gtx.Constraints.Max.X)
+	if gtx.Metric.PxPerDp > 0 {
+		width /= gtx.Metric.PxPerDp
+	}
+	margin := unit.Dp(16)
+	switch {
+	case width < 360:
+		margin = 12
+	case width >= 600:
+		margin = widePageMargin
+	}
+	return layout.Inset{Top: 4, Bottom: 4, Left: margin, Right: margin}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		limit := unit.Dp(0)
+		switch page {
+		case PageThread, PageMail, PageChat:
+			limit = 680
+		case PageLogin, PageCompose, PageMailCompose, PageSettings:
+			limit = 640
+		}
+		cs := gtx.Constraints
+		if width := gtx.Dp(limit); limit > 0 && cs.Max.X > width {
+			defer op.Offset(image.Pt((cs.Max.X-width)/2, 0)).Push(gtx.Ops).Pop()
+			gtx.Constraints.Max.X = width
+			gtx.Constraints.Min.X = min(cs.Min.X, width)
+		}
+		dims := content(gtx)
+		// Keep the bottom bar at the viewport edge even for short pages.
+		dims.Size = cs.Constrain(dims.Size)
+		return dims
+	})
+}
+
+func (a *App) showsBottomNav(route Route) bool {
+	switch route.Page {
+	case PageLogin, PageCompose, PageThread:
+		return false
+	case PageSection:
+		return route.Sub != "pick"
+	case PageAccounts:
+		return a.core != nil && a.core.SessionInfo().Authenticated
+	default:
+		return true
+	}
 }
 
 // showLoading hides spinners and transient status text for the first 500ms of
@@ -1111,6 +1150,7 @@ func (a *App) requestErrorPage(gtx layout.Context) layout.Dimensions {
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					btn := a.click("retry-page")
 					clicked := btn.Clicked(gtx)
+					gtx.Constraints.Min = gtx.Constraints.Constrain(image.Pt(gtx.Dp(72), gtx.Dp(48)))
 					dims := a.compactButton(gtx, btn, "重试")
 					if clicked {
 						a.failed = false
@@ -1292,12 +1332,12 @@ func (a *App) recoveryPage(gtx layout.Context) layout.Dimensions {
 }
 
 func (a *App) topBar(gtx layout.Context) layout.Dimensions {
-	height := gtx.Dp(unit.Dp(56))
-	return layout.Stack{}.Layout(gtx,
+	return layout.Stack{Alignment: layout.Center}.Layout(gtx,
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-			size := image.Pt(gtx.Constraints.Max.X, height)
+			height := max(gtx.Dp(56), gtx.Constraints.Min.Y)
+			size := gtx.Constraints.Constrain(image.Pt(gtx.Constraints.Max.X, height))
 			paint.FillShape(gtx.Ops, a.palette.Surface, clip.Rect(image.Rectangle{Max: size}).Op())
-			paint.FillShape(gtx.Ops, a.palette.Border, clip.Rect(image.Rect(0, height-1, size.X, height)).Op())
+			paint.FillShape(gtx.Ops, a.palette.Border, clip.Rect(image.Rect(0, size.Y-1, size.X, size.Y)).Op())
 			return layout.Dimensions{Size: size}
 		}),
 		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
@@ -1335,14 +1375,24 @@ func (a *App) topBar(gtx layout.Context) layout.Dimensions {
 							}
 							return dims
 						}
-						if page == PageLogin || page == PageSearch || page == PageCompose && a.compose.editID == "" {
+						if page == PageLogin || page == PageCompose && a.compose.editID == "" {
 							return layout.Dimensions{}
 						}
-						dims, clicked := a.iconButton(gtx, "top-refresh", "refresh")
-						if clicked {
-							a.refreshCurrent()
-						}
-						return dims
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								if page != PageBoard || a.board.Name == "" {
+									return layout.Dimensions{}
+								}
+								return a.boardFavoriteAction(gtx)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								dims, clicked := a.iconButton(gtx, "top-refresh", "refresh")
+								if clicked {
+									a.refreshCurrent()
+								}
+								return dims
+							}),
+						)
 					}),
 				)
 			})
@@ -1439,6 +1489,12 @@ func (a *App) refreshCurrent() {
 		return
 	}
 	route := a.current()
+	if route.Page == PageSearch && (a.searchMode != "all" || a.searchListQuery == "") {
+		// Refresh stays visible on the search toolbar, but only a submitted
+		// full-site query can be reloaded. AI search is unconfigured, and a
+		// person lookup would push the profile page again.
+		return
+	}
 	if route.Page == PageThread {
 		// Keep the displayed thread, page and scroll position until the page 1
 		// refresh commits. A failure can then leave the old reading position
@@ -1611,11 +1667,8 @@ var mobileNavItems = []mobileNavItem{
 
 func (a *App) navigationRail(gtx layout.Context) layout.Dimensions {
 	width := gtx.Dp(unit.Dp(72))
-	if gtx.Constraints.Max.X > 0 && a.wideLayout {
-		// Foldables and tablets get the roomier rail.
-		if gtx.Metric.PxPerDp > 0 && float32(gtx.Constraints.Max.X)/gtx.Metric.PxPerDp >= 840 {
-			width = gtx.Dp(unit.Dp(80))
-		}
+	if gtx.Constraints.Max.X >= gtx.Dp(840) {
+		width = gtx.Dp(80)
 	}
 	gtx.Constraints = layout.Exact(image.Pt(width, gtx.Constraints.Max.Y))
 	paint.FillShape(gtx.Ops, a.palette.Surface, clip.Rect(image.Rectangle{Max: image.Pt(width, gtx.Constraints.Max.Y)}).Op())
@@ -1639,6 +1692,9 @@ func (a *App) navigationRail(gtx layout.Context) layout.Dimensions {
 						clicked := btn.Clicked(gtx)
 						active := a.navPage(a.current().Page) == tab.page
 						dims := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							semantic.Button.Add(gtx.Ops)
+							semantic.LabelOp(tab.label).Add(gtx.Ops)
+							semantic.SelectedOp(active).Add(gtx.Ops)
 							m := op.Record(gtx.Ops)
 							inner := layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10), Left: unit.Dp(4), Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								fg := a.palette.TextMuted
@@ -1684,10 +1740,11 @@ func (a *App) navigationRail(gtx layout.Context) layout.Dimensions {
 
 func (a *App) bottomNav(gtx layout.Context) layout.Dimensions {
 	tabs := mobileNavItems
-	height := gtx.Dp(unit.Dp(72))
-	return layout.Stack{}.Layout(gtx,
+	return layout.Stack{Alignment: layout.Center}.Layout(gtx,
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-			size := image.Pt(gtx.Constraints.Max.X, height)
+			// Large text can make the navigation taller than its usual 72dp.
+			height := max(gtx.Dp(72), gtx.Constraints.Min.Y)
+			size := gtx.Constraints.Constrain(image.Pt(gtx.Constraints.Max.X, height))
 			paint.FillShape(gtx.Ops, a.palette.Surface, clip.Rect(image.Rectangle{Max: size}).Op())
 			paint.FillShape(gtx.Ops, a.palette.Border, clip.Rect(image.Rect(0, 0, size.X, 1)).Op())
 			return layout.Dimensions{Size: size}
@@ -1700,6 +1757,10 @@ func (a *App) bottomNav(gtx layout.Context) layout.Dimensions {
 					btn := a.click(tab.key)
 					clicked := btn.Clicked(gtx)
 					dims := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						active := a.navPage(a.current().Page) == tab.page
+						semantic.Button.Add(gtx.Ops)
+						semantic.LabelOp(tab.label).Add(gtx.Ops)
+						semantic.SelectedOp(active).Add(gtx.Ops)
 						if tab.compose {
 							return layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
@@ -1718,7 +1779,6 @@ func (a *App) bottomNav(gtx layout.Context) layout.Dimensions {
 								)
 							})
 						}
-						active := a.navPage(a.current().Page) == tab.page
 						return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(6), Left: unit.Dp(3), Right: unit.Dp(3)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 							m := op.Record(gtx.Ops)
 							inner := layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -1910,11 +1970,31 @@ func (a *App) page(gtx layout.Context) layout.Dimensions {
 
 // card paints a rounded surface behind content and returns its dimensions.
 func (a *App) card(gtx layout.Context, content layout.Widget) layout.Dimensions {
+	return a.cardWithTrailingInset(gtx, 0, false, content)
+}
+
+func (a *App) cardWithTrailingInset(gtx layout.Context, trailing unit.Dp, selected bool, content layout.Widget) layout.Dimensions {
+	bg := a.palette.Surface
+	if selected {
+		bg = a.palette.Selection
+	}
+	return cardSurfaceColor(gtx, bg, func(gtx layout.Context) layout.Dimensions {
+		return layout.Inset{Right: trailing}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.UniformInset(14).Layout(gtx, content)
+		})
+	})
+}
+
+func (a *App) cardSurface(gtx layout.Context, content layout.Widget) layout.Dimensions {
+	return cardSurfaceColor(gtx, a.palette.Surface, content)
+}
+
+func cardSurfaceColor(gtx layout.Context, bg color.NRGBA, content layout.Widget) layout.Dimensions {
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	m := op.Record(gtx.Ops)
-	inner := layout.UniformInset(unit.Dp(14)).Layout(gtx, content)
+	inner := content(gtx)
 	call := m.Stop()
-	paint.FillShape(gtx.Ops, a.palette.Surface,
+	paint.FillShape(gtx.Ops, bg,
 		clip.RRect{Rect: image.Rectangle{Max: inner.Size}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
 	call.Add(gtx.Ops)
 	return inner
