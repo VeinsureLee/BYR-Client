@@ -168,9 +168,6 @@ type App struct {
 	threadLoadedRequest  Route
 	threadAnchors        map[listKey]threadAnchor
 	threadViewports      map[listKey]threadViewportKey
-	threadMedia          map[listKey]uint64
-	mediaGeneration      uint64
-	imageCacheGeneration uint64
 	threadVote           *forum.Vote
 	threadBet            *forum.Bet
 
@@ -183,43 +180,53 @@ type App struct {
 	clicks       map[string]*widget.Clickable
 	actionPulses map[string]time.Time
 
-	favoriteTab              string
-	topTab                   string
-	compose                  composeState
-	lastClip                 string
-	images                   map[string]*mobileImage
-	animationFrame           []*mobileImage
-	animationSeen            map[*mobileImage]bool
-	visibleAnimations        []*mobileImage
-	animationTimer           *time.Timer
-	animationTimerGeneration uint64
-	imageViewer              string
-	imageViewerRaw           string
-	imageScale               float32
-	imagePan                 image.Point
-	imageViewerTag           struct{ marker byte }
-	imageGesture             imageGestureState
-	closed                   atomic.Bool
-	themed                   bool
-	dark                     bool
-	colorScheme              string
-	pageKey                  string
-	sectionTab               string
-	renderPanic              string
-	startAt                  time.Time
-	busySince                time.Time
-	exitArmed                bool
-	exitAt                   time.Time
-	sectionSwipeTag          struct{ marker byte }
-	sectionSwipe             sectionSwipeState
-	homeSnapshots            map[string]*homeNavigationSnapshot
-	lastHomeModule           string
-	homeRestorePending       *homeNavigationSnapshot
-	homeRestoreWait          bool
-	confirmation             *confirmationDialog
-	confirmationTag          struct{}
-	measuringEmpty           bool
-	retryAction              func()
+	favoriteTab        string
+	topTab             string
+	compose            composeState
+	lastClip           string
+	images             map[string]*mobileImage
+	imageCacheBytes    int
+	imageSlots         chan struct{}
+	imageDecodeSlot    chan struct{}
+	imageResults       chan func()
+	imageWaiting       atomic.Int32
+	imageFrame         uint64
+	viewerImage        *mobileImage
+	animated           [maxVisibleAnimatedGIFs]*mobileImage
+	animationAt        time.Time
+	threadImageUses    []threadImageUse
+	threadRowSizes     []int
+	threadMediaRow     int
+	threadMediaY       int
+	mediaRunSerial     uint64
+	imageSaveFeedback  bool
+	imageViewer        string
+	imageViewerRaw     string
+	imageScale         float32
+	imagePan           image.Point
+	imageViewerTag     struct{ marker byte }
+	imageGesture       imageGestureState
+	closed             atomic.Bool
+	themed             bool
+	dark               bool
+	colorScheme        string
+	pageKey            string
+	sectionTab         string
+	renderPanic        string
+	startAt            time.Time
+	busySince          time.Time
+	exitArmed          bool
+	exitAt             time.Time
+	sectionSwipeTag    struct{ marker byte }
+	sectionSwipe       sectionSwipeState
+	homeSnapshots      map[string]*homeNavigationSnapshot
+	lastHomeModule     string
+	homeRestorePending *homeNavigationSnapshot
+	homeRestoreWait    bool
+	confirmation       *confirmationDialog
+	confirmationTag    struct{}
+	measuringEmpty     bool
+	retryAction        func()
 }
 
 type composeState struct {
@@ -245,7 +252,8 @@ func New(window invalidator) (*App, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{
 		window: window, version: "dev", theme: theme, ctx: ctx, close: cancel,
-		updates: make(chan func(), 128), clicks: map[string]*widget.Clickable{}, actionPulses: map[string]time.Time{}, images: map[string]*mobileImage{}, expandedPosts: map[string]bool{}, expandedMail: map[string]bool{}, pinnedByRoute: map[string]bool{}, threadAnchors: make(map[listKey]threadAnchor), threadViewports: make(map[listKey]threadViewportKey), threadMedia: make(map[listKey]uint64), listStates: make(map[listKey]*widget.List), homeSnapshots: make(map[string]*homeNavigationSnapshot),
+		updates: make(chan func(), 128), clicks: map[string]*widget.Clickable{}, actionPulses: map[string]time.Time{}, images: map[string]*mobileImage{}, expandedPosts: map[string]bool{}, expandedMail: map[string]bool{}, pinnedByRoute: map[string]bool{}, threadAnchors: make(map[listKey]threadAnchor), threadViewports: make(map[listKey]threadViewportKey), listStates: make(map[listKey]*widget.List), homeSnapshots: make(map[string]*homeNavigationSnapshot),
+		imageResults: make(chan func(), maxImageJobs), imageDecodeSlot: make(chan struct{}, 1), threadMediaRow: -1,
 		stack: []Route{{Page: PageLogin}}, favoriteTab: "boards", topTab: "top", searchMode: "ai", sectionTab: "favorites", imageScale: 1,
 		homeList:       widget.List{List: layout.List{Axis: layout.Vertical}},
 		sectionList:    widget.List{List: layout.List{Axis: layout.Vertical}},
@@ -447,6 +455,15 @@ func (a *App) post(fn func()) {
 func (a *App) drain() {
 	for {
 		select {
+		case apply := <-a.imageResults:
+			apply()
+		default:
+			goto updates
+		}
+	}
+updates:
+	for {
+		select {
 		case fn := <-a.updates:
 			func() {
 				defer func() {
@@ -548,7 +565,6 @@ func (a *App) resetSessionUI() {
 	a.threadRetryRefresh = false
 	a.threadAnchors = make(map[listKey]threadAnchor)
 	a.threadViewports = make(map[listKey]threadViewportKey)
-	a.threadMedia = make(map[listKey]uint64)
 	a.articles = nil
 	a.favorite = forum.Favorite{}
 	a.favoriteBoards = nil
@@ -954,7 +970,7 @@ func (a *App) layout(gtx layout.Context) (dims layout.Dimensions, bars systemBar
 	}()
 	a.drain()
 	a.beginImageLayoutFrame()
-	defer a.commitImageAnimations()
+	defer a.commitImageFrame(gtx)
 	a.ensureStarted()
 	a.applyTheme()
 	if a.core != nil {
@@ -1604,6 +1620,15 @@ func (a *App) statusBar(gtx layout.Context) layout.Dimensions {
 					l.MaxLines = 2
 					return l.Layout(gtx)
 				}))
+				if a.mediaBusy() {
+					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						btn := a.click("cancel-media")
+						if btn.Clicked(gtx) && a.cancel != nil {
+							a.cancel()
+						}
+						return a.mediaButton(gtx, btn, "取消")
+					}))
+				}
 				if !a.busy {
 					if a.failed {
 						children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {

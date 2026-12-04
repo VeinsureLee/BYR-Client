@@ -50,11 +50,16 @@ func (e Engine) BuildAndroidProduction(ctx context.Context) (string, error) {
 		return "", err
 	}
 	environment := hostEnvironment()
-	if sdk := os.Getenv("ANDROID_HOME"); sdk == "" {
-		if sdk = os.Getenv("ANDROID_SDK_ROOT"); sdk != "" {
-			environment["ANDROID_HOME"] = sdk
-		}
+	sdk := os.Getenv("ANDROID_HOME")
+	if sdk == "" {
+		sdk = os.Getenv("ANDROID_SDK_ROOT")
+		environment["ANDROID_HOME"] = sdk
 	}
+	cleanupBridge, err := e.buildAndroidBridge(ctx, module, prepared, sdk, environment)
+	if err != nil {
+		return "", fmt.Errorf("build Android media bridge: %w", err)
+	}
+	defer cleanupBridge()
 	// Gio v0.10.3 only forwards the legacy Activity.onBackPressed callback.
 	// Targeting Android 15+ can opt the app into predictive back, where the
 	// system finishes the Activity without calling Gio's handler. Keep the
@@ -71,7 +76,7 @@ func (e Engine) BuildAndroidProduction(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", errors.New("gogio did not produce a readable APK")
 	}
-	var manifest, native bool
+	var manifest, native, dex bool
 	for _, file := range archive.File {
 		if file.Name == "AndroidManifest.xml" && file.UncompressedSize64 > 0 {
 			manifest = true
@@ -79,12 +84,15 @@ func (e Engine) BuildAndroidProduction(ctx context.Context) (string, error) {
 		if file.Name == "lib/arm64-v8a/libgio.so" && file.UncompressedSize64 > 0 {
 			native = true
 		}
+		if file.Name == "classes.dex" && file.UncompressedSize64 > 0 {
+			dex = true
+		}
 	}
 	if err := archive.Close(); err != nil {
 		return "", err
 	}
-	if !manifest || !native {
-		return "", errors.New("Android APK is missing its manifest or ARM64 library")
+	if !manifest || !native || !dex {
+		return "", errors.New("Android APK is missing its manifest, ARM64 library or DEX")
 	}
 	input, err := os.Open(path)
 	if err != nil {

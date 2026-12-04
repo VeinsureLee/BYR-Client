@@ -2,8 +2,11 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"image"
+	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,18 +19,24 @@ import (
 )
 
 type recordingImageSaver struct {
-	name string
-	data []byte
+	name, mime string
+	data       []byte
+	err        error
 }
 
 func (*recordingImageSaver) Invalidate() {}
-func (s *recordingImageSaver) SaveImage(ctx context.Context, name string, data []byte) (string, error) {
+func (s *recordingImageSaver) SaveDocument(ctx context.Context, name, mime string, fill func(io.Writer) error) error {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return err
 	}
-	s.name = name
-	s.data = append([]byte(nil), data...)
-	return filepath.Join("/Pictures/BYR-Client", name), nil
+	s.name, s.mime = name, mime
+	if s.err != nil {
+		return s.err
+	}
+	var data strings.Builder
+	err := fill(&data)
+	s.data = []byte(data.String())
+	return err
 }
 
 func TestImageGesturePinchZoomAndPan(t *testing.T) {
@@ -74,7 +83,7 @@ func TestImageSaveUsesOriginalEncodedBytes(t *testing.T) {
 	const original = "https://bbs.example.test/images/post.png"
 	data := []byte("\x89PNG\r\n\x1a\noriginal bytes")
 	a.openImage("thumb", original)
-	a.images[original] = &mobileImage{raw: append([]byte(nil), data...)}
+	a.viewerImage = &mobileImage{raw: append([]byte(nil), data...)}
 
 	a.saveImageViewer()
 	waitForIdle(t, a)
@@ -84,7 +93,7 @@ func TestImageSaveUsesOriginalEncodedBytes(t *testing.T) {
 	if string(saver.data) != string(data) {
 		t.Fatalf("saved bytes = %q, want original %q", saver.data, data)
 	}
-	if a.message != "图片已保存到："+filepath.Join("/Pictures/BYR-Client", saver.name) {
+	if saver.mime != "image/png" || a.message != "图片已保存到所选位置" {
 		t.Fatalf("save feedback = %q", a.message)
 	}
 }
@@ -92,8 +101,8 @@ func TestImageSaveUsesOriginalEncodedBytes(t *testing.T) {
 func TestImageViewerHandlesPhysicalPinchAndDragEvents(t *testing.T) {
 	a := previewApp(t)
 	defer a.Close()
-	a.images["original"] = &mobileImage{img: image.NewRGBA(image.Rect(0, 0, 100, 50)), w: 100, h: 50}
 	a.openImage("thumb", "original")
+	a.viewerImage = fixtureMobileImage(image.NewRGBA(image.Rect(0, 0, 100, 50)))
 
 	var router input.Router
 	var ops op.Ops
@@ -130,10 +139,43 @@ func TestImageViewerHandlesPhysicalPinchAndDragEvents(t *testing.T) {
 	}
 }
 
-func TestImageSaveFilenameIsStableAndKeepsOriginalFormat(t *testing.T) {
+func TestImageSaveFilenameAndMIMEUseOriginalBytes(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 34, 56, 123000000, time.UTC)
-	got := imageSaveFilename("https://cdn.example.test/image", []byte("GIF89a"), now)
-	if got != "BYR-20261120-123456.123.gif" {
-		t.Fatalf("image filename = %q", got)
+	for _, tt := range []struct{ url, raw, name, mime string }{
+		{"https://cdn.example.test/download?oauth_token=secret", "GIF89a", "BYR-20261120-123456.123.gif", "image/gif"},
+		{"/img/%E9%A3%8E%E6%99%AF.GIF?ignored=1", "GIF89a", "风景.gif", "image/gif"},
+		{"/img/bad.jpg", "GIF89a", "BYR-20261120-123456.123.gif", "image/gif"},
+		{"/img/webp", "RIFF1234WEBPVP8 ", "BYR-20261120-123456.123.webp", "image/webp"},
+		{"/img/fake.gif", "<html>登录</html>", "", ""},
+	} {
+		if name, mime := imageDocument(tt.url, []byte(tt.raw), now); name != tt.name || mime != tt.mime {
+			t.Errorf("imageDocument(%q) = %q, %q; want %q, %q", tt.url, name, mime, tt.name, tt.mime)
+		}
+	}
+}
+
+func TestImageSaveErrorCanRetryAndPickerCancellationIsNotFailure(t *testing.T) {
+	a := previewApp(t)
+	defer a.Close()
+	saver := &recordingImageSaver{err: errors.New("provider: /private/path")}
+	a.window = saver
+	a.openImage("thumb", "original")
+	a.viewerImage = &mobileImage{raw: []byte("GIF89a")}
+	a.saveImageViewer()
+	waitForIdle(t, a)
+	if !a.failed || !a.imageSaveFeedback || a.retryAction == nil || strings.Contains(a.message, "/private/path") {
+		t.Fatalf("save error was not recoverable: %q", a.message)
+	}
+	saver.err = context.Canceled
+	a.retryAction()
+	waitForIdle(t, a)
+	if a.failed || a.message != "已取消" || a.imageViewer != "original" {
+		t.Fatalf("cancel closed viewer or became an error: %q", a.message)
+	}
+	saver.err = nil
+	a.saveImageViewer()
+	waitForIdle(t, a)
+	if a.failed || string(saver.data) != "GIF89a" {
+		t.Fatalf("save retry = %q, %q", a.message, saver.data)
 	}
 }

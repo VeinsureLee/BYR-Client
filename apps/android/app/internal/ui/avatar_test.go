@@ -54,7 +54,7 @@ func TestAvatarLoadsForumFaceImage(t *testing.T) {
 	}
 	defer a.Close()
 	a.core = core
-	entry := a.imageEntry("/face/alice.png")
+	entry := a.requestImage("/face/alice.png", false)
 	deadline := time.Now().Add(3 * time.Second)
 	for entry.loading && time.Now().Before(deadline) {
 		a.drain()
@@ -64,8 +64,8 @@ func TestAvatarLoadsForumFaceImage(t *testing.T) {
 	if entry.loading || entry.err != nil {
 		t.Fatalf("avatar did not load: loading=%v err=%v", entry.loading, entry.err)
 	}
-	if entry.img == nil || entry.w != 2 || entry.h != 2 {
-		t.Fatalf("decoded avatar = img:%v size:%dx%d", entry.img != nil, entry.w, entry.h)
+	if len(entry.ops) == 0 || entry.w != 2 || entry.h != 2 {
+		t.Fatalf("decoded avatar = img:%v size:%dx%d", len(entry.ops) != 0, entry.w, entry.h)
 	}
 	select {
 	case <-requested:
@@ -133,7 +133,7 @@ func TestAvatarLoadsAnimatedGIFFrames(t *testing.T) {
 	}
 	defer a.Close()
 	a.core = core
-	entry := a.imageEntry("/face/alice.gif")
+	entry := a.requestImage("/face/alice.gif", false)
 	deadline := time.Now().Add(3 * time.Second)
 	for entry.loading && time.Now().Before(deadline) {
 		a.drain()
@@ -143,8 +143,8 @@ func TestAvatarLoadsAnimatedGIFFrames(t *testing.T) {
 	if entry.loading || entry.err != nil {
 		t.Fatalf("animated avatar did not load: loading=%v err=%v", entry.loading, entry.err)
 	}
-	if len(entry.frames) != 2 {
-		t.Fatalf("animated avatar frames = %d, want 2", len(entry.frames))
+	if len(entry.ops) != 2 {
+		t.Fatalf("animated avatar frames = %d, want 2", len(entry.ops))
 	}
 
 	var router input.Router

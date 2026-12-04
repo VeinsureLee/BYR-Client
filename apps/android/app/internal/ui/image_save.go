@@ -1,79 +1,65 @@
 package ui
 
 import (
+	"bytes"
 	"context"
-	"errors"
-	"net/url"
-	"path/filepath"
+	"io"
+	"net/http"
+	"path"
 	"strings"
 	"time"
 )
 
-type imageSaveWindow interface {
-	SaveImage(context.Context, string, []byte) (string, error)
-}
-
-func imageSaveFilename(rawURL string, data []byte, now time.Time) string {
-	ext := imageDataExtension(data)
+func imageDocument(rawURL string, data []byte, now time.Time) (name, mime string) {
+	mime = http.DetectContentType(data)
+	ext := map[string]string{
+		"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp", "image/bmp": ".bmp",
+	}[mime]
 	if ext == "" {
-		if parsed, err := url.Parse(rawURL); err == nil {
-			ext = strings.ToLower(filepath.Ext(parsed.Path))
+		return "", "" // Never export an HTML error page as an image.
+	}
+	fromURL := mediaURLName(rawURL)
+	originalExt := path.Ext(fromURL)
+	if e := strings.ToLower(originalExt); e == ext || e == ".jpeg" && ext == ".jpg" {
+		if stem := safeMediaStem(strings.TrimSuffix(fromURL, originalExt)); stem != "" {
+			return stem + e, mime
 		}
 	}
-	switch ext {
-	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp":
-	default:
-		ext = ".img"
-	}
-	return "BYR-" + now.Format("20060102-150405.000") + ext
-}
-
-func imageDataExtension(data []byte) string {
-	switch {
-	case len(data) >= 8 && string(data[:8]) == "\x89PNG\r\n\x1a\n":
-		return ".png"
-	case len(data) >= 6 && (string(data[:6]) == "GIF87a" || string(data[:6]) == "GIF89a"):
-		return ".gif"
-	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
-		return ".webp"
-	case len(data) >= 2 && data[0] == 0xff && data[1] == 0xd8:
-		return ".jpg"
-	case len(data) >= 2 && string(data[:2]) == "BM":
-		return ".bmp"
-	default:
-		return ""
-	}
+	return "BYR-" + now.Format("20060102-150405.000") + ext, mime
 }
 
 func (a *App) saveImageViewer() {
 	if a.busy {
 		return
 	}
-	entry := a.images[a.imageViewer]
-	if a.imageViewer == "" || entry == nil {
-		a.fail(errors.New("没有可保存的图片"))
-		return
-	}
-	if entry.loading {
-		a.notice("图片仍在加载")
+	rawURL := a.imageViewer
+	entry := a.viewerImage
+	a.imageSaveFeedback = true
+	if rawURL == "" || entry == nil || entry.loading {
+		a.notice("原图仍在加载，请稍后保存。")
 		return
 	}
 	if entry.err != nil || len(entry.raw) == 0 {
-		a.fail(errors.New("无法保存原图"))
-		return
-	}
-	saver, ok := a.window.(imageSaveWindow)
-	if !ok {
-		a.fail(errors.New("当前设备不支持保存图片"))
-		return
-	}
-	name := imageSaveFilename(a.imageViewer, entry.raw, time.Now())
-	data := append([]byte(nil), entry.raw...)
-	a.run("保存图片", func(ctx context.Context) (func(), error) {
-		path, err := saver.SaveImage(ctx, name, data)
-		if err != nil {
-			return nil, err
+		a.retryAction = func() {
+			if a.imageViewer == rawURL {
+				a.clearViewerImage()
+			}
 		}
-		return func() { a.notice("图片已保存到：" + path) }, nil
-	})
+		a.fail(contentError("原图加载失败，请重试。"))
+		return
+	}
+	saver, ok := a.window.(documentWindow)
+	name, mime := imageDocument(rawURL, entry.raw, time.Now())
+	if !ok || name == "" {
+		a.notice("当前无法保存此图片。")
+		return
+	}
+	data := entry.raw // Immutable bytes of the original, not the decoded preview.
+	a.runMedia("选择图片保存位置…", "图片已保存到所选位置", "图片保存失败，请检查所选位置后重试。",
+		func() bool { return a.imageViewer == rawURL }, a.saveImageViewer, func(ctx context.Context) error {
+			return saver.SaveDocument(ctx, name, mime, func(w io.Writer) error {
+				_, err := io.Copy(w, bytes.NewReader(data))
+				return err
+			})
+		})
 }

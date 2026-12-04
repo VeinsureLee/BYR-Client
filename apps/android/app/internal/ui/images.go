@@ -1,17 +1,14 @@
 package ui
 
 import (
-	"bytes"
 	"context"
 	"image"
-	"image/gif"
-	_ "image/jpeg"
-	_ "image/png"
+	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
@@ -23,256 +20,220 @@ import (
 )
 
 const (
-	maxGIFFrames      = 60
-	maxImageDimension = 12000
-	maxImagePixels    = int64(24000000)
-	// A timer tick must not make a phone render faster than 30fps. GIF frame
-	// timing is still evaluated from the wall clock, so a long frame simply
-	// renders the same image on any intermediate tick.
+	maxImageJobs           = 3
+	imageRequestTimeout    = 12 * time.Second
+	maxPreviewEntries      = 192
+	maxPreviewCacheBytes   = 48 << 20
+	maxVisibleAnimatedGIFs = 4
 	imageAnimationInterval = 34 * time.Millisecond
 )
 
 type mobileImage struct {
-	loading           bool
-	err               error
-	raw               []byte
-	img               image.Image
-	frames            []image.Image
-	delays            []time.Duration
-	started           time.Time
-	w, h              int
-	cancel            context.CancelFunc
-	cacheGeneration   uint64
-	accountGeneration uint64
+	loading bool
+	err     error
+	raw     []byte // original bytes, only held by the viewer
+	ops     []paint.ImageOp
+	w, h    int // original aspect ratio (also when ops contain scaled previews)
+	bytes   int // decoded RGBA cache cost
+	used    uint64
+	cancel  context.CancelFunc
 
-	animationMu sync.Mutex
+	started   time.Time
+	frameEnds []time.Duration
+	cycle     time.Duration
 }
 
-// decodeMobileImage decodes one image entry and keeps every bounded GIF frame
-// available to both inline images and avatars. The first frame is retained as
-// img so all callers still have a static fallback when animation is unavailable.
-func decodeMobileImage(b []byte) (*mobileImage, error) {
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(b))
-	if err != nil {
-		return nil, err
+func (m *mobileImage) frame(now time.Time) (int, time.Time) {
+	if len(m.ops) < 2 {
+		return 0, time.Time{}
 	}
-	if cfg.Width > maxImageDimension || cfg.Height > maxImageDimension || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
-		return nil, contentError("图片尺寸过大")
-	}
-
-	isGIF := format == "gif" || hasGIFHeader(b)
-	if !isGIF {
-		img, _, err := image.Decode(bytes.NewReader(b))
-		if err != nil {
-			return nil, err
-		}
-		return &mobileImage{
-			img:     img,
-			started: time.Now(),
-			w:       img.Bounds().Dx(),
-			h:       img.Bounds().Dy(),
-		}, nil
-	}
-
-	decoded, err := gif.DecodeAll(bytes.NewReader(b))
-	if err != nil {
-		return nil, err
-	}
-	if len(decoded.Image) == 0 {
-		return nil, contentError("GIF 没有可显示的帧")
-	}
-	if len(decoded.Image) > maxGIFFrames {
-		return nil, contentError("GIF 帧数过多")
-	}
-
-	frames := make([]image.Image, len(decoded.Image))
-	delays := make([]time.Duration, len(decoded.Image))
-	var totalPixels int64
-	for i, frame := range decoded.Image {
-		if frame == nil {
-			return nil, contentError("GIF 帧无效")
-		}
-		bounds := frame.Bounds()
-		width, height := bounds.Dx(), bounds.Dy()
-		if width > maxImageDimension || height > maxImageDimension {
-			return nil, contentError("GIF 帧尺寸过大")
-		}
-		totalPixels += int64(width) * int64(height)
-		if totalPixels > maxImagePixels {
-			return nil, contentError("GIF 总像素过多")
-		}
-		frames[i] = frame
-		delay := 0
-		if i < len(decoded.Delay) {
-			delay = decoded.Delay[i]
-		}
-		delays[i] = gifDelay(delay)
-	}
-
-	first := frames[0]
-	return &mobileImage{
-		img:     first,
-		frames:  frames,
-		delays:  delays,
-		started: time.Now(),
-		w:       first.Bounds().Dx(),
-		h:       first.Bounds().Dy(),
-	}, nil
-}
-
-func hasGIFHeader(b []byte) bool {
-	return len(b) >= 6 && (string(b[:6]) == "GIF87a" || string(b[:6]) == "GIF89a")
-}
-
-func gifDelay(ticks int) time.Duration {
-	if ticks <= 0 {
-		// A zero GIF delay is commonly used for a browser-default short pause.
-		// Keep it positive so frameAt always has a well-defined interval.
-		return 100 * time.Millisecond
-	}
-	return time.Duration(ticks) * 10 * time.Millisecond
-}
-
-// frameAt returns the frame active at now. It deliberately uses elapsed time
-// rather than advancing an index, so a delayed Android frame cannot make the
-// animation drift or accumulate timer callbacks.
-func (m *mobileImage) frameAt(now time.Time) image.Image {
-	if m == nil {
-		return nil
-	}
-	if len(m.frames) == 0 {
-		return m.img
-	}
-	if now.IsZero() {
-		now = time.Now()
-	}
-	m.animationMu.Lock()
 	if m.started.IsZero() {
 		m.started = now
 	}
-	started := m.started
-	m.animationMu.Unlock()
-	elapsed := now.Sub(started)
-	if elapsed < 0 {
-		elapsed = 0
-	}
-
-	var total time.Duration
-	for i := range m.frames {
-		total += m.frameDelay(i)
-	}
-	if total <= 0 {
-		return m.frames[0]
-	}
-	position := elapsed % total
-	for i := range m.frames {
-		delay := m.frameDelay(i)
-		if position < delay {
-			if m.frames[i] != nil {
-				return m.frames[i]
-			}
-			return m.img
+	index, next := m.frameTime(now)
+	if earliest := now.Add(imageAnimationInterval); next.Before(earliest) {
+		// Fast GIFs are sampled at <=30fps. Don't wake for a sample that
+		// happens to show the same frame after wrapping around the loop.
+		if i, other := m.frameTime(earliest); i == index {
+			next = other
+		} else {
+			next = earliest
 		}
-		position -= delay
 	}
-	return m.frames[len(m.frames)-1]
+	return index, next
 }
 
-func (m *mobileImage) frameDelay(index int) time.Duration {
-	if index >= 0 && index < len(m.delays) && m.delays[index] > 0 {
-		return m.delays[index]
-	}
-	return 100 * time.Millisecond
+func (m *mobileImage) frameTime(now time.Time) (int, time.Time) {
+	elapsed := max(0, now.Sub(m.started))
+	position := elapsed % m.cycle
+	i := sort.Search(len(m.frameEnds), func(i int) bool { return m.frameEnds[i] > position })
+	return i, now.Add(m.frameEnds[i] - position)
 }
 
 func (a *App) clearImageCache() {
-	a.imageCacheGeneration++
-	a.mediaGeneration++
 	for _, entry := range a.images {
-		if entry.cancel != nil {
-			entry.cancel()
-			entry.cancel = nil
-		}
-		entry.raw = nil
-		entry.img = nil
-		entry.frames = nil
-		entry.delays = nil
+		entry.discard()
 	}
-	a.images = map[string]*mobileImage{}
-	a.stopImageAnimations()
+	clear(a.images)
+	a.imageCacheBytes = 0
+	clear(a.animated[:])
+	a.animationAt = time.Time{}
+	a.clearViewerImage()
 	if a.window != nil && !a.closed.Load() {
 		a.window.Invalidate()
 	}
 }
 
-func (a *App) imageEntry(raw string) *mobileImage {
-	if a.images == nil {
-		a.images = map[string]*mobileImage{}
+func (m *mobileImage) discard() {
+	if m.cancel != nil {
+		m.cancel()
 	}
-	if e := a.images[raw]; e != nil {
-		return e
+	// Recorded paint operations own their immutable backing pixel buffers.
+	*m = mobileImage{}
+}
+
+func (a *App) clearViewerImage() {
+	if a.viewerImage != nil {
+		a.viewerImage.discard()
+		a.viewerImage = nil
 	}
-	imageCtx, cancel := context.WithCancel(a.ctx)
-	cacheGeneration := a.imageCacheGeneration
-	accountGeneration := uint64(0)
-	if a.core != nil && !strings.HasPrefix(raw, "emoji:") {
-		accountGeneration = a.core.SessionInfo().Generation
+}
+
+// requestImage never queues work for a goroutine to discover later. The UI
+// offers only current demand; results hold their slot until consumed so neither
+// workers nor decoded images can build up while the UI is busy or suspended.
+func (a *App) requestImage(raw string, full bool) *mobileImage {
+	if a.closed.Load() || raw == "" {
+		return nil
 	}
-	e := &mobileImage{
-		loading: true, cancel: cancel, cacheGeneration: cacheGeneration,
-		accountGeneration: accountGeneration,
+	entry := a.images[raw]
+	if full {
+		entry = a.viewerImage
 	}
-	a.images[raw] = e
+	if entry != nil {
+		entry.used = a.imageFrame
+		return entry
+	}
+	if a.imageSlots == nil {
+		a.imageSlots = make(chan struct{}, maxImageJobs)
+	}
+	// Arm the notification *before* checking capacity so a canceled job
+	// cannot free the last slot between a failed check and setting the flag.
+	a.imageWaiting.Add(1)
+	select {
+	case a.imageSlots <- struct{}{}:
+		a.imageWaiting.Add(-1)
+	default:
+		return nil
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	entry = &mobileImage{loading: true, cancel: cancel, used: a.imageFrame}
+	if full {
+		a.viewerImage = entry
+	} else {
+		a.images[raw] = entry
+	}
+	core := a.core
+	emoji := strings.HasPrefix(raw, "emoji:")
+	var generation uint64
+	if core != nil && !emoji {
+		generation = core.SessionInfo().Generation
+	}
+	slots := a.imageSlots
 	go func() {
+		release := func() { <-slots }
+		workCtx, timeout := context.WithTimeout(ctx, imageRequestTimeout)
+		defer timeout()
+		var data []byte
 		var err error
-		var b []byte
 		switch {
-		case strings.HasPrefix(raw, "emoji:"):
-			b, err = resources.Emoji.ReadFile("em/" + strings.TrimPrefix(raw, "emoji:"))
-		case a.core == nil:
+		case emoji:
+			data, err = resources.Emoji.ReadFile("em/" + strings.TrimPrefix(raw, "emoji:"))
+		case core == nil:
 			err = contentError("客户端尚未启动")
 		default:
-			// FetchAsset remains the only network path for images. The core-private
-			// protocol adapter handles trusted origins and token injection.
-			b, err = a.core.FetchAsset(imageCtx, raw)
+			data, err = core.FetchAsset(workCtx, raw)
 		}
-
 		var decoded *mobileImage
 		if err == nil {
-			decoded, err = decodeMobileImage(b)
-			if decoded != nil {
-				decoded.raw = append([]byte(nil), b...)
+			// Fetches can overlap, but only one job can hold decoder scratch
+			// buffers (large sources may not have a server thumbnail).
+			select {
+			case a.imageDecodeSlot <- struct{}{}:
+				decoded, err = decodeMobileImage(workCtx, data, full)
+				<-a.imageDecodeSlot
+			case <-workCtx.Done():
 			}
 		}
-		a.post(func() {
-			if a.closed.Load() || a.images[raw] != e || e.cacheGeneration != a.imageCacheGeneration ||
-				(accountGeneration != 0 && a.core != nil && a.core.SessionInfo().Generation != accountGeneration) {
-				if a.images[raw] == e {
-					delete(a.images, raw)
+		if workCtx.Err() != nil {
+			decoded, err = nil, workCtx.Err()
+		}
+		if ctx.Err() == nil {
+			select {
+			case a.imageResults <- func() {
+				defer release()
+				defer cancel()
+				if ctx.Err() != nil || a.closed.Load() {
+					return
 				}
-				if e.cancel != nil {
-					e.cancel()
-					e.cancel = nil
+				if core != nil && !emoji && (a.core != core || core.SessionInfo().Generation != generation) {
+					if full {
+						a.clearViewerImage()
+					} else {
+						delete(a.images, raw)
+					}
+					return
 				}
+				used := entry.used
+				*entry = mobileImage{err: err, used: used}
+				if decoded != nil {
+					*entry = *decoded
+					entry.used = used
+				}
+				if !full {
+					a.imageCacheBytes += entry.bytes
+					a.trimPreviewCache(entry)
+				}
+			}:
+				a.invalidateImages()
 				return
+			case <-ctx.Done():
 			}
-			e.cancel = nil
-			cancel()
-			e.loading = false
-			e.err = err
-			if decoded != nil {
-				e.raw = decoded.raw
-				e.img = decoded.img
-				e.frames = decoded.frames
-				e.delays = decoded.delays
-				e.started = decoded.started
-				e.w = decoded.w
-				e.h = decoded.h
-				a.mediaGeneration++
-			}
-		})
+		}
+		release()
+		// Canceling work for offscreen media normally needs no redraw. Wake
+		// only if visible demand couldn't start because the slots were full.
+		if a.imageWaiting.Load() > 0 {
+			a.invalidateImages()
+		}
 	}()
-	return e
+	return entry
+}
+
+func (a *App) invalidateImages() {
+	if a.window != nil && !a.closed.Load() {
+		a.window.Invalidate()
+	}
+}
+
+func (a *App) trimPreviewCache(keep *mobileImage) {
+	for len(a.images) > maxPreviewEntries || a.imageCacheBytes > maxPreviewCacheBytes {
+		var oldest *mobileImage
+		var key string
+		for url, entry := range a.images {
+			if entry == keep || entry.loading {
+				continue
+			}
+			if oldest == nil || entry.used < oldest.used {
+				key, oldest = url, entry
+			}
+		}
+		if oldest == nil {
+			return
+		}
+		a.imageCacheBytes -= oldest.bytes
+		delete(a.images, key)
+	}
 }
 
 type contentError string
@@ -286,29 +247,81 @@ func imageNow(gtx layout.Context) time.Time {
 	return gtx.Now
 }
 
+func (a *App) beginImageLayoutFrame() {
+	a.imageFrame++
+	a.imageWaiting.Store(0)
+	a.animationAt = time.Time{}
+	clear(a.animated[:])
+}
+
+func (a *App) commitImageFrame(gtx layout.Context) {
+	for raw, entry := range a.images {
+		if entry.loading && entry.used != a.imageFrame {
+			entry.discard()
+			delete(a.images, raw)
+		}
+	}
+	if !a.animationAt.IsZero() {
+		// Gio owns the one-shot deadline and suppresses rendering when the
+		// surface is unavailable. Nothing repeats without another visible frame.
+		gtx.Execute(op.InvalidateCmd{At: a.animationAt})
+	}
+}
+
+func (a *App) scheduleImageFrame(entry *mobileImage, next time.Time) {
+	if next.IsZero() {
+		return
+	}
+	for i, seen := range a.animated {
+		if seen == entry {
+			return
+		}
+		if seen == nil {
+			a.animated[i] = entry
+			if a.animationAt.IsZero() || next.Before(a.animationAt) {
+				a.animationAt = next
+			}
+			return
+		}
+	}
+}
+
+// previewImage records demand separately while Gio measures thread rows (even
+// hidden rows, and blocks below the bottom of partially visible long rows).
+func (a *App) previewImage(gtx layout.Context, raw string, y, height int) paint.ImageOp {
+	if a.measuringEmpty || raw == "" {
+		return paint.ImageOp{}
+	}
+	entry := a.images[raw]
+	var next time.Time
+	var src paint.ImageOp
+	if entry != nil && len(entry.ops) != 0 {
+		var index int
+		index, next = entry.frame(imageNow(gtx))
+		src = entry.ops[index]
+	}
+	if a.threadMediaRow >= 0 {
+		if entry == nil || entry.loading || entry.used != a.imageFrame || !next.IsZero() {
+			a.threadImageUses = append(a.threadImageUses, threadImageUse{
+				row: a.threadMediaRow, top: a.threadMediaY + y, height: height, raw: raw, next: next,
+			})
+		}
+	} else {
+		a.requestImage(raw, false)
+		a.scheduleImageFrame(entry, next)
+	}
+	return src
+}
+
 func (a *App) avatar(gtx layout.Context, user forum.User, size unit.Dp) layout.Dimensions {
 	px := gtx.Dp(size)
 	gtx.Constraints = layout.Exact(image.Pt(px, px))
-	if user.FaceURL == "" {
+	src := a.previewImage(gtx, user.FaceURL, 0, px)
+	if src.Size().X == 0 {
 		return a.avatarCircle(gtx, user.DisplayName(), size, a.palette.Selection, a.palette.AccentInk)
 	}
-	entry := a.imageEntry(user.FaceURL)
-	if entry.loading || entry.err != nil || entry.img == nil {
-		return a.avatarCircle(gtx, user.DisplayName(), size, a.palette.Selection, a.palette.AccentInk)
-	}
-	img := entry.frameAt(imageNow(gtx))
-	if img == nil {
-		return a.avatarCircle(gtx, user.DisplayName(), size, a.palette.Selection, a.palette.AccentInk)
-	}
-	a.markImageVisible(entry)
-	stack := clip.Ellipse(image.Rectangle{Max: image.Pt(px, px)}).Push(gtx.Ops)
-	defer stack.Pop()
-	imageWidget := widget.Image{
-		Src:      paint.NewImageOp(img),
-		Fit:      widget.Cover,
-		Position: layout.Center,
-	}
-	return imageWidget.Layout(gtx)
+	defer clip.Ellipse(image.Rectangle{Max: image.Pt(px, px)}).Push(gtx.Ops).Pop()
+	return widget.Image{Src: src, Fit: widget.Cover, Position: layout.Center}.Layout(gtx)
 }
 
 func (a *App) postBody(gtx layout.Context, body string, attachments []forum.Attachment) layout.Dimensions {
@@ -316,128 +329,59 @@ func (a *App) postBody(gtx layout.Context, body string, attachments []forum.Atta
 }
 
 func (a *App) inlineEmoji(gtx layout.Context, raw, fallback string) layout.Dimensions {
-	entry := a.imageEntry(raw)
-	if entry.loading {
-		return layout.Dimensions{Size: image.Pt(gtx.Dp(unit.Dp(22)), gtx.Dp(unit.Dp(22)))}
-	}
-	if entry.err != nil || entry.img == nil {
-		return material.Caption(a.theme, fallback).Layout(gtx)
-	}
-	size := gtx.Dp(unit.Dp(24))
-	gtx.Constraints = layout.Exact(image.Pt(size, size))
-	img := entry.frameAt(imageNow(gtx))
-	if img == nil {
-		return material.Caption(a.theme, fallback).Layout(gtx)
-	}
-	a.markImageVisible(entry)
-	return widget.Image{Src: paint.NewImageOp(img), Fit: widget.Contain, Position: layout.Center}.Layout(gtx)
+	return a.inlineEmojiAt(gtx, raw, fallback, 0)
 }
 
-// inlineImage accepts an optional original URL so callers can display a
-// thumbnail while opening the full attachment in the viewer. The variadic form
-// keeps the small helper convenient for emoji/tests that only have one URL.
-func (a *App) inlineImage(gtx layout.Context, raw string, fullURLs ...string) layout.Dimensions {
-	e := a.imageEntry(raw)
-	maxW := gtx.Constraints.Max.X
-	if maxW <= 0 {
-		maxW = gtx.Dp(unit.Dp(320))
+func (a *App) inlineEmojiAt(gtx layout.Context, raw, fallback string, y int) layout.Dimensions {
+	size := gtx.Dp(24)
+	gtx.Constraints = layout.Exact(image.Pt(size, size))
+	src := a.previewImage(gtx, raw, y, size)
+	if src.Size().X != 0 {
+		return widget.Image{Src: src, Fit: widget.Contain, Position: layout.Center}.Layout(gtx)
 	}
-	maxH := gtx.Dp(unit.Dp(480))
-	placeholder := image.Pt(maxW, min(maxW*3/4, gtx.Dp(unit.Dp(360))))
-	if e.loading || e.err != nil || e.img == nil || e.w == 0 || e.h == 0 || e.frameAt(imageNow(gtx)) == nil {
+	if e := a.images[raw]; e != nil && e.err != nil {
+		return material.Caption(a.theme, fallback).Layout(gtx)
+	}
+	return layout.Dimensions{Size: gtx.Constraints.Min}
+}
+
+func (a *App) inlineImage(gtx layout.Context, raw string, fullURLs ...string) layout.Dimensions {
+	fullURL := raw
+	if len(fullURLs) > 0 && fullURLs[0] != "" {
+		fullURL = fullURLs[0]
+	}
+	return a.inlineImageAt(gtx, raw, fullURL, 0)
+}
+
+func (a *App) inlineImageAt(gtx layout.Context, raw, fullURL string, y int) layout.Dimensions {
+	w := gtx.Constraints.Max.X
+	if w <= 0 {
+		w = gtx.Dp(320)
+	}
+	// The protocol doesn't include aspect ratios. Use the same slot before
+	// and after loading, then contain (never crop) the image in that slot.
+	slot := image.Pt(w, min(w*3/4, gtx.Dp(360)))
+	if a.threadMediaRow < 0 {
+		if entry := a.images[raw]; entry != nil && len(entry.ops) > 0 && entry.w > 0 && entry.h > 0 {
+			scale := min(float64(w)/float64(entry.w), float64(gtx.Dp(480))/float64(entry.h))
+			slot = image.Pt(max(1, int(float64(entry.w)*scale)), max(1, int(float64(entry.h)*scale)))
+		}
+	}
+	gtx.Constraints = layout.Exact(slot)
+	src := a.previewImage(gtx, raw, y, slot.Y)
+	if src.Size().X == 0 {
 		message := "图片加载中…"
-		if e.err != nil || !e.loading && e.img != nil {
+		if e := a.images[raw]; e != nil && e.err != nil {
 			message = "[图片加载失败]"
 		}
-		gtx.Constraints = layout.Exact(placeholder)
-		paint.FillShape(gtx.Ops, a.palette.SurfaceHover, clip.RRect{Rect: image.Rectangle{Max: placeholder}, NE: 12, NW: 12, SE: 12, SW: 12}.Op(gtx.Ops))
-		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return material.Caption(a.theme, message).Layout(gtx)
-		})
+		paint.FillShape(gtx.Ops, a.palette.SurfaceHover, clip.UniformRRect(image.Rectangle{Max: slot}, gtx.Dp(12)).Op(gtx.Ops))
+		return layout.Center.Layout(gtx, material.Caption(a.theme, message).Layout)
 	}
-	scale := min(float64(maxW)/float64(e.w), float64(maxH)/float64(e.h))
-	width, height := int(float64(e.w)*scale), int(float64(e.h)*scale)
-	if width < 1 {
-		width = 1
-	}
-	if height < 1 {
-		height = 1
-	}
-	gtx.Constraints.Min = image.Point{}
-	gtx.Constraints.Max = image.Pt(width, height)
-	img := e.frameAt(imageNow(gtx))
-	a.markImageVisible(e)
 	btn := a.click("image:" + raw)
 	clicked := btn.Clicked(gtx)
-	dims := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return widget.Image{Src: paint.NewImageOp(img), Fit: widget.Contain, Position: layout.Center}.Layout(gtx)
-	})
+	dims := btn.Layout(gtx, widget.Image{Src: src, Fit: widget.Contain, Position: layout.Center}.Layout)
 	if clicked {
-		viewerURL := raw
-		if len(fullURLs) > 0 && fullURLs[0] != "" {
-			viewerURL = fullURLs[0]
-		}
-		a.openImage(raw, viewerURL)
+		a.openImage(raw, fullURL)
 	}
 	return dims
-}
-
-// One scheduler drives every visible GIF. Redraw work is capped per frame and
-// stops completely when no animated entry was drawn (a hidden page, route or
-// app), instead of each image keeping its own timer alive.
-const maxVisibleAnimatedGIFs = 4
-
-func (a *App) beginImageLayoutFrame() {
-	a.animationFrame = a.animationFrame[:0]
-	a.animationSeen = make(map[*mobileImage]bool)
-}
-
-func (a *App) markImageVisible(entry *mobileImage) {
-	if entry == nil || len(entry.frames) < 2 || a.window == nil || a.closed.Load() {
-		return
-	}
-	if a.animationSeen == nil {
-		a.animationSeen = make(map[*mobileImage]bool)
-	}
-	if a.animationSeen[entry] || len(a.animationFrame) >= maxVisibleAnimatedGIFs {
-		return
-	}
-	a.animationSeen[entry] = true
-	a.animationFrame = append(a.animationFrame, entry)
-}
-
-func (a *App) commitImageAnimations() {
-	a.visibleAnimations = append(a.visibleAnimations[:0], a.animationFrame...)
-	if len(a.visibleAnimations) == 0 {
-		a.stopImageAnimations()
-		return
-	}
-	if a.animationTimer != nil {
-		return
-	}
-	a.animationTimerGeneration++
-	generation := a.animationTimerGeneration
-	a.animationTimer = time.AfterFunc(imageAnimationInterval, func() {
-		a.post(func() {
-			if generation != a.animationTimerGeneration {
-				return
-			}
-			a.animationTimer = nil
-			if a.closed.Load() || len(a.visibleAnimations) == 0 {
-				return
-			}
-			a.window.Invalidate()
-		})
-	})
-}
-
-func (a *App) stopImageAnimations() {
-	a.animationTimerGeneration++
-	if a.animationTimer != nil {
-		a.animationTimer.Stop()
-		a.animationTimer = nil
-	}
-	a.visibleAnimations = a.visibleAnimations[:0]
-	a.animationFrame = a.animationFrame[:0]
-	a.animationSeen = make(map[*mobileImage]bool)
 }

@@ -10,6 +10,7 @@
 *.apk
 *.aab
 *.aar
+/apps/android/app/internal/platform/.byr-media.jar
 *.test
 *.out
 *.log

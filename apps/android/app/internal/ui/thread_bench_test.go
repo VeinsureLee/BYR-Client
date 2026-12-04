@@ -27,28 +27,49 @@ func benchThreadFixture(n int) forum.Thread {
 }
 
 func BenchmarkThreadScrollFrame(b *testing.B) {
+	b.Run("Text", func(b *testing.B) { benchThreadScroll(b, false) })
+	b.Run("StaticImages", func(b *testing.B) { benchThreadScroll(b, true) })
+}
+
+func benchThreadScroll(b *testing.B, withImages bool) {
 	a, err := New(noopInvalidator{})
 	if err != nil {
 		b.Fatal(err)
 	}
 	a.started = true
 	a.ready = true
+	defer a.Close()
 	a.thread = benchThreadFixture(30)
+	if withImages {
+		photo := image.NewYCbCr(image.Rect(0, 0, 1920, 1080), image.YCbCrSubsampleRatio420)
+		for i := range a.thread.Articles {
+			u := "photo-" + itoa(i)
+			a.thread.Articles[i].Content += "\n[img]" + u + "[/img]"
+			a.images[u] = &mobileImage{w: 1920, h: 1080}
+			a.images[u].addImage(photo, imageTextureSize(1920, 1080, 1, false))
+		}
+	}
 	a.prepareThreadContent(a.thread)
 	a.stack = []Route{{Page: PageHome}, {Page: PageThread, Name: "Go", ID: "1", Number: 1}}
 	var router input.Router
 	var ops op.Ops
 	gtx := layout.Context{Ops: &ops, Source: router.Source(), Constraints: layout.Exact(image.Pt(420, 700)), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
-	a.beginImageLayoutFrame()
-	a.threadPage(gtx)
-	a.mobileList(listKey{Page: PageThread, Name: "Go", ID: "1", Number: 1}).Position.First = 8
-	ops.Reset()
+	state := a.mobileList(listKey{Page: PageThread, Name: "Go", ID: "1", Number: 1})
+	frame := func(i int) {
+		ops.Reset()
+		state.Position.First = 5 + i%16
+		state.Position.Offset = i % 48
+		a.beginImageLayoutFrame()
+		a.threadPage(gtx)
+		a.commitImageFrame(gtx)
+		router.Frame(&ops)
+	}
+	for i := 0; i < 48; i++ {
+		frame(i)
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		var frame op.Ops
-		gtx.Ops = &frame
-		a.beginImageLayoutFrame()
-		a.threadPage(gtx)
+		frame(i)
 	}
 }

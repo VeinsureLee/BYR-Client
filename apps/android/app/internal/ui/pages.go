@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1056,7 +1057,6 @@ func (a *App) loadThreadPage(page int) {
 				state := a.mobileList(key)
 				state.Position = layout.Position{}
 				a.threadAnchors[key] = threadAnchor{Signature: threadArticleSignature(detail.Thread.Articles)}
-				a.threadMedia[key] = a.mediaGeneration
 				a.notice("刷新成功")
 			} else if target := a.current().Sub; target != "" {
 				for index, article := range detail.Thread.Articles {
@@ -1122,8 +1122,7 @@ func (a *App) threadPage(gtx layout.Context) layout.Dimensions {
 		dataChanged := hasAnchor && saved.Signature != signature
 		if !dataChanged {
 			// Rows and IDs still describe the same data, so the list position is
-			// the user's current reading point. Capture it before a viewport or
-			// media change restores that point.
+			// the user's current reading point, including on viewport changes.
 			saved = threadAnchor{Row: state.Position.First, Offset: state.Position.Offset, Signature: signature}
 			if saved.Row > 0 && saved.Row-1 < len(a.thread.Articles) {
 				saved.ArticleID = string(a.thread.Articles[saved.Row-1].ID)
@@ -1131,8 +1130,7 @@ func (a *App) threadPage(gtx layout.Context) layout.Dimensions {
 			a.threadAnchors[key] = saved
 			hasAnchor = true
 		}
-		restoreAnchor := !viewportSeen || savedViewport != viewport ||
-			a.threadMedia[key] != a.mediaGeneration || dataChanged
+		restoreAnchor := !viewportSeen || savedViewport != viewport || dataChanged
 		// Restore by the old article ID before recording the new list position.
 		// When rows move (a floor is inserted above), the stored row number is
 		// stale but the ID and offset still identify the same reading point.
@@ -1163,7 +1161,6 @@ func (a *App) threadPage(gtx layout.Context) layout.Dimensions {
 		}
 		a.threadAnchors[key] = anchor
 		a.threadViewports[key] = viewport
-		a.threadMedia[key] = a.mediaGeneration
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1174,12 +1171,25 @@ func (a *App) threadPage(gtx layout.Context) layout.Dimensions {
 				return a.emptyOrPending(gtx, "暂无帖子内容")
 			}
 			rows := 1 + len(a.thread.Articles)
-			return material.List(a.theme, state).Layout(gtx, rows, func(gtx layout.Context, i int) layout.Dimensions {
+			a.threadRowSizes = slices.Grow(a.threadRowSizes[:0], rows)[:rows]
+			defer func() {
+				a.threadMediaRow = -1
+				clear(a.threadImageUses)
+				a.threadImageUses = a.threadImageUses[:0]
+			}()
+			dims := material.List(a.theme, state).Layout(gtx, rows, func(gtx layout.Context, i int) layout.Dimensions {
+				a.threadMediaRow = i
+				var dims layout.Dimensions
 				if i == 0 {
-					return a.compactThreadHeader(gtx)
+					dims = a.compactThreadHeader(gtx)
+				} else {
+					dims = a.postCard(gtx, i-1, a.thread.Articles[i-1])
 				}
-				return a.postCard(gtx, i-1, a.thread.Articles[i-1])
+				a.threadRowSizes[i] = dims.Size.Y
+				return dims
 			})
+			a.finishThreadImages(state.Position, gtx.Constraints.Max.Y)
+			return dims
 		}),
 		layout.Rigid(a.pager),
 	)
@@ -1262,19 +1272,19 @@ func (a *App) isThreadAuthor(v forum.Article) bool {
 func (a *App) postCard(gtx layout.Context, index int, v forum.Article) layout.Dimensions {
 	author := v.Author.DisplayName()
 	pinned := bool(v.IsTop)
-	postKey := threadExpansionKey(a.current(), string(v.ID))
-	expanded := a.expandedPosts[postKey]
-	collapsed := pinned && !expanded
-	model := a.threadContent(v)
-	body := strings.TrimSpace(model.plain)
-	if body == "" {
-		body = "(无内容)"
+	var postKey string
+	if pinned {
+		postKey = threadExpansionKey(a.current(), string(v.ID))
 	}
+	collapsed := pinned && !a.expandedPosts[postKey]
+	model := a.threadContent(v)
 	return a.threadFloorSurface(gtx, index > 0, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(threadFloorInset).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			a.threadMediaY = gtx.Dp(threadFloorInset)
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+				a.trackThreadY(func(gtx layout.Context) layout.Dimensions {
+					firstUse := len(a.threadImageUses)
+					dims := layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							if v.Author.Anonymous() || v.Author.ID == "" {
 								return a.avatar(gtx, v.Author, 34)
@@ -1342,8 +1352,13 @@ func (a *App) postCard(gtx layout.Context, index int, v forum.Article) layout.Di
 							)
 						}),
 					)
+					for i := firstUse; i < len(a.threadImageUses); i++ {
+						use := &a.threadImageUses[i] // the vertically centered avatar
+						use.top += (dims.Size.Y - use.height) / 2
+					}
+					return dims
 				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				a.trackThreadY(func(gtx layout.Context) layout.Dimensions {
 					if !pinned {
 						return layout.Dimensions{}
 					}
@@ -1373,13 +1388,13 @@ func (a *App) postCard(gtx layout.Context, index int, v forum.Article) layout.Di
 						)
 					})
 				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				a.trackThreadY(func(gtx layout.Context) layout.Dimensions {
 					if collapsed {
 						return layout.Dimensions{}
 					}
 					return layout.Spacer{Height: unit.Dp(10)}.Layout(gtx)
 				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				a.trackThreadY(func(gtx layout.Context) layout.Dimensions {
 					if collapsed || !bool(v.HiddenByVotedown) {
 						return layout.Dimensions{}
 					}
@@ -1439,6 +1454,10 @@ func (a *App) postCard(gtx layout.Context, index int, v forum.Article) layout.Di
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							dims, clicked := a.compactIconAction(gtx, fmt.Sprintf("copy:%s", v.ID), "复制", "copy", "", 0, false, false)
 							if clicked && !a.busy {
+								body := strings.TrimSpace(model.plain)
+								if body == "" {
+									body = "(无内容)"
+								}
 								a.copyText(gtx, body)
 							}
 							return dims

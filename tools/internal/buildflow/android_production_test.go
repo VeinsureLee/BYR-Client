@@ -15,12 +15,31 @@ func TestSelectedGioProductionBuildPackagesStableAPK(t *testing.T) {
 	writeFixture(t, filepath.Join(root, "apps", "android", "decision.json"), `{"status":"selected","selectedFramework":"gio","productionModule":"apps/android/app"}`)
 	module := filepath.Join(root, "apps", "android", "app")
 	writeFixture(t, filepath.Join(module, "go.mod"), "module example/android-app\ngo 1.25.6\n")
+	bridge := filepath.Join(module, "internal", "platform", "MediaBridge.java")
+	writeFixture(t, bridge, "class MediaBridge {}")
+	sdk := filepath.Join(root, "sdk")
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", sdk)
+	writeFixture(t, filepath.Join(sdk, "platforms", "android-34", "android.jar"), "sdk fixture")
 	writeFixture(t, filepath.Join(root, "core", "resources", "fonts", "LICENSE"), "font license")
+	var compiled, packaged bool
+	bridgeJAR := filepath.Join(filepath.Dir(bridge), ".byr-media.jar")
 	engine := Engine{Root: root, Run: func(ctx context.Context, directory string, env map[string]string, name string, args ...string) error {
-		if directory != module || env["GOWORK"] != "off" {
+		if directory != module || env["GOWORK"] != "off" || env["ANDROID_HOME"] != sdk {
 			t.Fatalf("Android build was not isolated: %s %v", directory, env)
 		}
 		command := strings.Join(args, " ")
+		switch filepath.Base(name) {
+		case "javac":
+			compiled = args[len(args)-1] == bridge
+			return nil
+		case "jar":
+			packaged = compiled && args[1] == bridgeJAR
+			return os.WriteFile(args[1], []byte("bridge fixture"), 0600)
+		}
+		if !packaged || !fileExists(bridgeJAR) {
+			t.Fatal("bridge JAR unavailable to gogio")
+		}
 		if !strings.HasPrefix(command, "run ./internal/giofix tool gogio -target android -arch arm64 ") ||
 			!strings.Contains(command, "cn.byr.bbs.byrclient") ||
 			!strings.Contains(command, "-version 0.6.3.60300") ||
@@ -38,7 +57,7 @@ func TestSelectedGioProductionBuildPackagesStableAPK(t *testing.T) {
 			return err
 		}
 		archive := zip.NewWriter(file)
-		for _, path := range []string{"AndroidManifest.xml", "lib/arm64-v8a/libgio.so"} {
+		for _, path := range []string{"AndroidManifest.xml", "lib/arm64-v8a/libgio.so", "classes.dex"} {
 			writer, err := archive.Create(path)
 			if err != nil {
 				t.Fatal(err)
@@ -55,6 +74,9 @@ func TestSelectedGioProductionBuildPackagesStableAPK(t *testing.T) {
 	output, err := engine.BuildAndroidProduction(context.Background())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if fileExists(bridgeJAR) {
+		t.Fatal("bridge JAR was not cleaned up")
 	}
 	if output != filepath.Join(root, "dist", "android") {
 		t.Fatal(output)

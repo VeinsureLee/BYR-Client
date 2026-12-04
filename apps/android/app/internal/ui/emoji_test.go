@@ -17,7 +17,7 @@ func TestEmbeddedEmojiLoads(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	entry := a.imageEntry("emoji:em15.gif")
+	entry := a.requestImage("emoji:em15.gif", false)
 	deadline := time.Now().Add(3 * time.Second)
 	for entry.loading && time.Now().Before(deadline) {
 		a.drain()
@@ -27,7 +27,7 @@ func TestEmbeddedEmojiLoads(t *testing.T) {
 	if entry.loading || entry.err != nil {
 		t.Fatalf("emoji did not load: loading=%v err=%v", entry.loading, entry.err)
 	}
-	if entry.img == nil || entry.w == 0 || entry.h == 0 {
+	if len(entry.ops) == 0 || entry.w == 0 || entry.h == 0 {
 		t.Fatalf("emoji decoded empty: %+v", entry)
 	}
 

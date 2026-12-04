@@ -5,6 +5,7 @@ go 1.25.6
 require (
 	gioui.org v0.10.3
 	gioui.org/x v0.10.3
+	git.wow.st/gmp/jni v0.0.0-20210610011705-34026c7e22d0
 	github.com/VeinsureLee/BYR-Client/core v0.0.0
 	golang.org/x/exp/shiny v0.0.0-20250408133849-7e4ce0ab07d0
 )

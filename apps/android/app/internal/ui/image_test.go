@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
 	"image/color"
@@ -11,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"gioui.org/gpu/headless"
 	"gioui.org/io/input"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 )
 
@@ -23,11 +26,7 @@ func TestAndroidInlineImageFitsAvailableWidth(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	a.images["thumb"] = &mobileImage{
-		img: image.NewRGBA(image.Rect(0, 0, 100, 50)),
-		w:   100,
-		h:   50,
-	}
+	a.images["thumb"] = fixtureMobileImage(image.NewRGBA(image.Rect(0, 0, 100, 50)))
 
 	var router input.Router
 	var ops op.Ops
@@ -48,11 +47,7 @@ func TestAndroidInlineImageUsesAvailableWidthForTallImages(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	a.images["tall"] = &mobileImage{
-		img: image.NewRGBA(image.Rect(0, 0, 100, 1000)),
-		w:   100,
-		h:   1000,
-	}
+	a.images["tall"] = fixtureMobileImage(image.NewRGBA(image.Rect(0, 0, 100, 1000)))
 
 	var router input.Router
 	var ops op.Ops
@@ -72,18 +67,38 @@ func TestAndroidGIFFrameChanges(t *testing.T) {
 		{R: 0xE0, A: 0xFF},
 		{B: 0xE0, A: 0xFF},
 	}, []int{5, 5})
-	entry, err := decodeMobileImage(data)
+	entry, err := decodeMobileImage(context.Background(), data, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entry.frames) != 2 || len(entry.delays) != 2 {
-		t.Fatalf("decoded GIF = %d frames/%d delays, want 2/2", len(entry.frames), len(entry.delays))
+	if len(entry.ops) != 2 || len(entry.frameEnds) != 2 {
+		t.Fatalf("decoded GIF = %d frames/%d delays, want 2/2", len(entry.ops), len(entry.frameEnds))
 	}
-	start := entry.started
-	first := entry.frameAt(start)
-	second := entry.frameAt(start.Add(entry.delays[0]))
-	if colorAt(first) == colorAt(second) {
-		t.Fatalf("GIF frame did not change: first=%v second=%v", colorAt(first), colorAt(second))
+	now := time.Now()
+	first, _ := entry.frame(now)
+	second, _ := entry.frame(now.Add(entry.frameEnds[0]))
+	if first != 0 || second != 1 {
+		t.Fatalf("GIF timeline = %d, %d; want 0, 1", first, second)
+	}
+	window, err := headless.NewWindow(2, 2)
+	if err != nil {
+		t.Skipf("headless renderer unavailable: %v", err)
+	}
+	defer window.Release()
+	for index, want := range []color.RGBA{{R: 0xe0, A: 0xff}, {B: 0xe0, A: 0xff}} {
+		var ops op.Ops
+		entry.ops[index].Add(&ops)
+		paint.PaintOp{}.Add(&ops)
+		if err := window.Frame(&ops); err != nil {
+			t.Fatal(err)
+		}
+		img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+		if err := window.Screenshot(img); err != nil {
+			t.Fatal(err)
+		}
+		if got := img.RGBAAt(0, 0); got != want {
+			t.Fatalf("GIF frame %d = %v, want %v", index, got, want)
+		}
 	}
 }
 
@@ -92,7 +107,7 @@ func TestAndroidGIFRejectsUnboundedFrameCount(t *testing.T) {
 	for i := range colors {
 		colors[i] = color.NRGBA{R: uint8(i), A: 0xFF}
 	}
-	_, err := decodeMobileImage(testGIF(t, colors, nil))
+	_, err := decodeMobileImage(context.Background(), testGIF(t, colors, nil), false)
 	if err == nil {
 		t.Fatal("GIF with more than 60 frames was accepted")
 	}
@@ -106,11 +121,7 @@ func TestAndroidImageViewerUsesFullURL(t *testing.T) {
 	defer a.Close()
 	const thumbnail = "https://cdn.example.test/thumb.png"
 	const original = "https://bbs.example.test/original.png"
-	a.images[thumbnail] = &mobileImage{
-		img: image.NewRGBA(image.Rect(0, 0, 100, 50)),
-		w:   100,
-		h:   50,
-	}
+	a.images[thumbnail] = fixtureMobileImage(image.NewRGBA(image.Rect(0, 0, 100, 50)))
 
 	var router input.Router
 	var ops op.Ops
@@ -194,7 +205,7 @@ func TestClearImageCacheCancelsRequestsStopsGIFAndRejectsLateResult(t *testing.T
 
 	a := interactionApp(t, server.URL)
 	defer a.Close()
-	entry := a.imageEntry(server.URL + "/late.png")
+	entry := a.requestImage(server.URL+"/late.png", false)
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
@@ -203,39 +214,29 @@ func TestClearImageCacheCancelsRequestsStopsGIFAndRejectsLateResult(t *testing.T
 	if entry.cancel == nil {
 		t.Fatal("pending image request has no cancellation handle")
 	}
-	gifEntry := &mobileImage{
-		raw: []byte("cached GIF"), img: image.NewRGBA(image.Rect(0, 0, 1, 1)),
-		frames: []image.Image{image.NewRGBA(image.Rect(0, 0, 1, 1))},
-	}
+	gifEntry := fixtureMobileImage(image.NewRGBA(image.Rect(0, 0, 1, 1)))
 	a.images["cached-gif"] = gifEntry
-	a.visibleAnimations = []*mobileImage{gifEntry}
-	a.animationFrame = []*mobileImage{gifEntry}
-	a.animationTimer = time.NewTimer(time.Hour)
-	mediaGeneration := a.mediaGeneration
-	cacheGeneration := a.imageCacheGeneration
+	a.imageCacheBytes = gifEntry.bytes
+	a.scheduleImageFrame(gifEntry, time.Now().Add(time.Second))
 
 	a.clearImageCache()
-	if a.mediaGeneration != mediaGeneration+1 || a.imageCacheGeneration != cacheGeneration+1 || len(a.images) != 0 {
-		t.Fatalf("clear generations/cache = media:%d cache:%d entries:%d", a.mediaGeneration, a.imageCacheGeneration, len(a.images))
-	}
-	if entry.cancel != nil || gifEntry.raw != nil || gifEntry.img != nil || len(gifEntry.frames) != 0 ||
-		len(a.visibleAnimations) != 0 || len(a.animationFrame) != 0 || a.animationTimer != nil {
-		t.Fatalf("media resources survived clear: pending=%+v gif=%+v visible=%d frame=%d timer=%v",
-			entry, gifEntry, len(a.visibleAnimations), len(a.animationFrame), a.animationTimer)
+	if len(a.images) != 0 || a.imageCacheBytes != 0 || entry.cancel != nil ||
+		len(gifEntry.ops) != 0 || a.animated[0] != nil || !a.animationAt.IsZero() {
+		t.Fatal("media resources survived clearing the cache")
 	}
 	select {
 	case <-requestCanceled:
 	case <-time.After(3 * time.Second):
 		t.Fatal("clearing the image cache did not cancel the HTTP request")
 	}
-	select {
-	case update := <-a.updates:
-		update()
-	case <-time.After(3 * time.Second):
-		t.Fatal("late image result did not return to the UI queue")
+	deadline := time.Now().Add(3 * time.Second)
+	for len(a.imageSlots) > 0 && time.Now().Before(deadline) {
+		a.drain()
+		time.Sleep(time.Millisecond)
 	}
-	if len(a.images) != 0 || !entry.loading || entry.err != nil || entry.raw != nil || entry.img != nil {
-		t.Fatalf("late result repopulated cleared cache: entries=%d old-entry=%+v", len(a.images), entry)
+	a.drain()
+	if len(a.imageSlots) != 0 || len(a.images) != 0 || entry.loading || entry.err != nil || len(entry.ops) != 0 {
+		t.Fatalf("clear/late result = entries:%d jobs:%d old entry:%+v", len(a.images), len(a.imageSlots), entry)
 	}
 }
 
@@ -261,9 +262,9 @@ func testGIF(t *testing.T, colors []color.NRGBA, delays []int) []byte {
 	return encoded.Bytes()
 }
 
-func colorAt(img image.Image) color.Color {
-	if img == nil {
-		return nil
-	}
-	return img.At(img.Bounds().Min.X, img.Bounds().Min.Y)
+func fixtureMobileImage(img image.Image) *mobileImage {
+	size := img.Bounds().Size()
+	entry := &mobileImage{w: size.X, h: size.Y}
+	entry.addImage(img, size)
+	return entry
 }

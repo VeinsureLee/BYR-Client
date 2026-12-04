@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"image/color"
 	"log"
 	"os"
@@ -16,14 +15,13 @@ import (
 
 var version = "0.6.3"
 
-type appWindow struct{ *app.Window }
+type appWindow struct {
+	*app.Window
+	*platform.Media
+}
 
 func (w appWindow) SetSystemBarColors(status, navigation color.NRGBA) {
 	w.Option(app.StatusColor(status), app.NavigationColor(platform.NavigationBarColor(navigation)))
-}
-
-func (appWindow) SaveImage(ctx context.Context, name string, data []byte) (string, error) {
-	return platform.SaveImage(ctx, name, data)
 }
 
 func main() {
@@ -35,7 +33,8 @@ func main() {
 		window.Option(app.PortraitOrientation.Option())
 		// Ignored on mobile; gives a phone-sized window for desktop previews.
 		window.Option(app.Size(unit.Dp(420), unit.Dp(820)))
-		view, err := ui.New(appWindow{window})
+		media := new(platform.Media)
+		view, err := ui.New(appWindow{window, media})
 		if err != nil {
 			log.Print(err)
 			os.Exit(1)
@@ -43,7 +42,9 @@ func main() {
 		view.SetVersion(version)
 		var operations op.Ops
 		for {
-			switch event := window.Event().(type) {
+			event := window.Event()
+			media.Listen(event)
+			switch event := event.(type) {
 			case app.DestroyEvent:
 				view.Close()
 				if event.Err != nil {

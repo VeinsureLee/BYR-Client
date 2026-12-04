@@ -201,33 +201,28 @@ func (failingMobileDisk) Save(context.Context, []byte) error   { return errors.N
 
 func TestAndroidGIFSchedulerStopsWhenNothingIsVisible(t *testing.T) {
 	a := previewApp(t)
-	defer a.stopImageAnimations()
-	entry := &mobileImage{frames: []image.Image{image.NewRGBA(image.Rect(0, 0, 2, 2)), image.NewRGBA(image.Rect(0, 0, 2, 2))}}
-	entry.img = entry.frames[0]
+	next := time.Now().Add(time.Second)
 	a.beginImageLayoutFrame()
-	a.markImageVisible(entry)
-	a.commitImageAnimations()
-	if a.animationTimer == nil || len(a.visibleAnimations) != 1 {
-		t.Fatalf("visible GIF scheduler = timer:%v entries:%d", a.animationTimer, len(a.visibleAnimations))
+	a.scheduleImageFrame(new(mobileImage), next)
+	if a.animationAt != next || a.animated[0] == nil {
+		t.Fatal("visible GIF did not schedule a redraw")
 	}
 	a.beginImageLayoutFrame()
-	a.commitImageAnimations()
-	if a.animationTimer != nil || len(a.visibleAnimations) != 0 {
-		t.Fatalf("hidden GIF kept redrawing: timer:%v entries:%d", a.animationTimer, len(a.visibleAnimations))
+	if !a.animationAt.IsZero() || a.animated[0] != nil {
+		t.Fatal("hidden GIF kept redrawing")
 	}
 }
 
 func TestAndroidGIFSchedulerCapsVisibleWork(t *testing.T) {
 	a := previewApp(t)
-	defer a.stopImageAnimations()
 	a.beginImageLayoutFrame()
-	for i := 0; i < maxVisibleAnimatedGIFs+3; i++ {
-		frame := image.NewRGBA(image.Rect(0, 0, 2, 2))
-		a.markImageVisible(&mobileImage{img: frame, frames: []image.Image{frame, frame}})
+	next := time.Now().Add(time.Second)
+	for i := 0; i < maxVisibleAnimatedGIFs; i++ {
+		a.scheduleImageFrame(new(mobileImage), next)
 	}
-	a.commitImageAnimations()
-	if len(a.visibleAnimations) != maxVisibleAnimatedGIFs {
-		t.Fatalf("animated GIFs = %d, want cap %d", len(a.visibleAnimations), maxVisibleAnimatedGIFs)
+	a.scheduleImageFrame(new(mobileImage), next.Add(-time.Second))
+	if a.animationAt != next {
+		t.Fatalf("GIF past visible work cap scheduled redraw: %v", a.animationAt)
 	}
 }
 
@@ -249,12 +244,13 @@ func TestAndroidImagePlaceholderReservesLayout(t *testing.T) {
 func TestAndroidThreadAnchorSurvivesMediaLoad(t *testing.T) {
 	a := previewApp(t)
 	a.thread = longThreadFixture(20)
+	a.thread.Articles[5].Content += "\n[img]late.png[/img]"
 	a.prepareThreadContent(a.thread)
 	a.stack = []Route{{Page: PageHome}, {Page: PageThread, Name: "Go", ID: "1", Number: 1}}
 	state := a.mobileList(listKey{Page: PageThread, Name: "Go", ID: "1", Number: 1})
 	state.Position.First = 6
 	renderAppAt(t, a, 420, 700, 1)
-	a.mediaGeneration++
+	a.images["late.png"] = fixtureMobileImage(image.NewRGBA(image.Rect(0, 0, 40, 120)))
 	renderAppAt(t, a, 420, 700, 1)
 	if got := state.Position.First; got != 6 {
 		t.Fatalf("first row after image load = %d, want 6", got)

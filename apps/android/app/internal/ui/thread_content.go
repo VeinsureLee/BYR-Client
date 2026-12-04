@@ -268,13 +268,13 @@ func (a *App) contentBlocks(gtx layout.Context, pc *postThreadContent) []layout.
 	for index := range pc.blocks {
 		index := index
 		block := pc.blocks[index]
-		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		children = append(children, a.trackThreadY(func(gtx layout.Context) layout.Dimensions {
 			switch block.kind {
 			case threadBlankBlock:
 				return layout.Spacer{Height: unit.Dp(16)}.Layout(gtx)
 			case threadImageBlock:
 				return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return a.inlineImage(gtx, block.part.URL, block.part.FullURL)
+					return a.inlineImageAt(gtx, block.part.URL, block.part.FullURL, gtx.Dp(4))
 				})
 			case threadFileBlock:
 				name := block.part.Text
@@ -468,7 +468,7 @@ func (a *App) drawInlineLine(gtx layout.Context, runs []inlineLineRun, y, lineHe
 		if item.run.kind == content.Emoji {
 			size := gtx.Dp(unit.Dp(24))
 			off := op.Offset(image.Pt(x, y+(lineHeight-size)/2)).Push(gtx.Ops)
-			a.inlineEmoji(gtx, "emoji:"+item.run.url, item.run.text)
+			a.inlineEmojiAt(gtx, "emoji:"+item.run.url, item.run.text, y+(lineHeight-size)/2)
 			off.Pop()
 			x += size
 			continue

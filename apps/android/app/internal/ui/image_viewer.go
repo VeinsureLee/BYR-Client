@@ -22,8 +22,7 @@ const (
 )
 
 // openImage keeps the thumbnail and the requested original separate. The
-// viewer always downloads through imageEntry, which in turn uses
-// forum.FetchAsset for URL validation and credential scoping.
+// viewer requests a full-resolution entry even when both URLs are the same.
 func (a *App) openImage(raw, fullURL string) {
 	if raw == "" && fullURL == "" {
 		return
@@ -31,6 +30,10 @@ func (a *App) openImage(raw, fullURL string) {
 	if fullURL == "" {
 		fullURL = raw
 	}
+	if a.imageViewer != fullURL {
+		a.clearViewerImage()
+	}
+	a.imageSaveFeedback = false
 	a.imageViewerRaw = raw
 	a.imageViewer = fullURL
 	a.imageScale = 1
@@ -43,14 +46,19 @@ func (a *App) openImage(raw, fullURL string) {
 
 func (a *App) closeImageViewer() {
 	wasOpen := a.imageViewer != "" || a.imageViewerRaw != ""
+	if a.imageSaveFeedback {
+		if a.mediaBusy() && a.cancel != nil {
+			a.cancel()
+		}
+		a.imageSaveFeedback = false
+		a.message, a.failed, a.retryAction = "", false, nil
+	}
 	a.imageViewer = ""
 	a.imageViewerRaw = ""
 	a.imageScale = 1
 	a.imagePan = image.Point{}
 	a.imageGesture.reset()
-	// The viewer replaces the page for a frame, so no image should keep an
-	// animation timer alive merely because it was visible before opening it.
-	a.stopImageAnimations()
+	a.clearViewerImage()
 	if wasOpen && a.window != nil {
 		a.window.Invalidate()
 	}
@@ -92,6 +100,12 @@ func (a *App) imageViewerLayout(gtx layout.Context) layout.Dimensions {
 		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(a.imageViewerToolbar),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if a.imageSaveFeedback && a.message != "" {
+						return a.statusBar(gtx)
+					}
+					return layout.Dimensions{}
+				}),
 				layout.Flexed(1, a.imageViewerCanvas),
 				layout.Rigid(a.imageViewerFooter),
 			)
@@ -120,7 +134,7 @@ func (a *App) imageViewerToolbar(gtx layout.Context) layout.Dimensions {
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						btn := a.click("image-viewer-save")
 						clicked := btn.Clicked(gtx)
-						dims := a.compactButton(gtx, btn, "保存")
+						dims := a.mediaButton(gtx, btn, "保存")
 						if clicked {
 							a.saveImageViewer()
 						}
@@ -173,26 +187,23 @@ func (a *App) imageViewerCanvas(gtx layout.Context) layout.Dimensions {
 	if a.imageViewer == "" {
 		return layout.Dimensions{Size: gtx.Constraints.Max}
 	}
-	entry := a.imageEntry(a.imageViewer)
-	if entry.loading {
+	entry := a.requestImage(a.imageViewer, true)
+	if entry == nil || entry.loading {
 		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			l := material.Body2(a.theme, "图片加载中…")
 			l.Color = color.NRGBA{R: 0xB9, G: 0xC3, B: 0xD4, A: 0xFF}
 			return l.Layout(gtx)
 		})
 	}
-	if entry.err != nil || entry.img == nil {
+	if entry.err != nil || len(entry.ops) == 0 {
 		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			l := material.Body2(a.theme, "[图片加载失败]")
 			l.Color = color.NRGBA{R: 0xF0, G: 0x8A, B: 0x82, A: 0xFF}
 			return l.Layout(gtx)
 		})
 	}
-	img := entry.frameAt(imageNow(gtx))
-	if img == nil {
-		return layout.Dimensions{Size: gtx.Constraints.Max}
-	}
-	a.markImageVisible(entry)
+	index, next := entry.frame(imageNow(gtx))
+	a.scheduleImageFrame(entry, next)
 	available := gtx.Constraints.Max
 	a.imageViewerPointers(gtx, available)
 	size := viewerImageSize(entry, available, a.imageScale)
@@ -206,7 +217,7 @@ func (a *App) imageViewerCanvas(gtx layout.Context) layout.Dimensions {
 	defer offset.Pop()
 	imageContext := gtx
 	imageContext.Constraints = layout.Exact(size)
-	widget.Image{Src: paint.NewImageOp(img), Fit: widget.Contain, Position: layout.Center}.Layout(imageContext)
+	widget.Image{Src: entry.ops[index], Fit: widget.Contain, Position: layout.Center}.Layout(imageContext)
 	return layout.Dimensions{Size: available}
 }
 
