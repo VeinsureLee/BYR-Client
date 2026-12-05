@@ -1,68 +1,48 @@
 # Android 客户端
 
-**选型已确定：Gio。** 生产模块位于 `app/`，复用仓库共享的 `core/`；`probes/gio/`
-保留为独立技术探针，不参与正式构建。
+**当前实现为 Kotlin + Jetpack Compose。** 工程位于 `apps/android/`，界面、导航、系统交互和平台状态都在 Kotlin；协议、会话、草稿和业务规则仍由共享 Go 核心提供，经 `core/portable` 生成 gomobile AAR 复用。旧的 Gio 生产模块、Go 探针、`go.mod` 和评估打包入口已退役，历史源码可用 `git show 9f78fbf:apps/android/app` 查。
 
-## 生产模块（app/）
+## 工程结构
 
-Gio v0.10.3，包名 `cn.byr.bbs.byrclient`，ARM64，min SDK 24 / target SDK 34。
-targetSdk 暂为 34，因为 Gio 0.10.3 只实现旧版返回回调；更高 targetSdk 在 Android 15+
-可能启用 predictive back，导致系统直接结束 Activity、应用内返回失效。
-当前功能：
+| 路径 | 内容 |
+| --- | --- |
+| `app/src/main/java/cn/byr/bbs/byrclient/` | Compose 界面、ViewModel、阅读缓存、平台凭据与媒体 |
+| `core/portable/`（仓库根） | 可绑定的 Go 门面：用例分派、请求取消、会话代数、资源暂存 |
+| `tools/cmd/android-aar` | 生成 `libgojni.so` 与 Java 存根的 AAR，校验 ABIs 和 16 KB 段对齐 |
+| `tools/android/fixture.py` | 回环论坛夹具，供 UI → Kotlin → Go → HTTP 全链路测试 |
+| `tools/android/run_e2e.py` | 独立运行每条 instrumentation 用例、留证并汇总 JUnit |
 
-- 登录、会话恢复与退出；退出或重启后回到登录页，令牌保存在应用私有目录（0600）。
-- 登录后默认进入搜索页（默认 AI 搜索，可切换全站搜索）。底部导航只有五个位置：
-  搜索、分区、发帖（中间主按钮）、消息、我的。
-- 分区页顶部固定三个入口：全部分区、收藏版面、时间线。进入“分区”标签时默认显示
-  **收藏版面**；“全部分区”列出所有分区，点击分区再进入子分区/版面。分区页标题显示
-  本分区所有版面合计的今日主题、今日发帖和在线人数。版面页显示主题列表与分页，置顶
-  主题默认折叠成一组，可展开查看。
-- 搜索页默认进入 AI 搜索，可切换到全站搜索。全站搜索通过共享
-  `application.App.Search` 调用官方 JSON 接口，按主题标题返回分页结果并可直接打开帖子；AI 搜索
-  需要额外模型服务，当前明确显示为未配置，不会发起请求。
-- 主题阅读：真实论坛头像、楼层正文、论坛 GIF 表情、点赞/点踩、文章收藏、回复主题/楼层、
-  复制正文、查看投票/竞猜。点击楼层头像或作者名进入用户资料；置顶楼层默认折叠，可展开。
-- 发帖：从导航中间按钮进入，版面通过“选择版面”逐级选择分区/子分区/版面；支持匿名、
-  签名、邮件提醒、允许转出；返回、切换页签或关闭时保存草稿；失败后可再次提交。
-- 时间线（全部帖子按发帖时间倒序）与分页。
-- 收藏（“我的”页）：版面收藏；收藏版面会补充实时今日主题/发帖/在线统计；文章收藏
-  整卡可点、可取消，支持分页。
-- 消息：私信联系人与会话、收件箱/发件箱、写信/回复/转发/删除、回复与 @ 提醒。
-  点击联系人进入会话，点击会话头像或名字进入用户资料。
-- 我的：资料与头像、发私信、加入黑名单、完整阅读历史、设置（浅色/深色、字号、IPv6）、
-  黑名单、投票与竞猜读取/提交。
-- 系统返回：内页返回上一页；在分区/消息/我的等根页返回搜索页；搜索根页第一次返回提示
-  “再返回一次退出应用”，第二次才退出，避免侧滑误退。页面渲染异常会显示可恢复的错误页，
-  而不是白屏；Activity 恢复时会强制重绘。
+- 包名 `cn.byr.bbs.byrclient`；E2E 变体使用 `cn.byr.bbs.byrclient.e2e`，清数据、安装和写入只针对该包。
+- `forum` 变体只打包 `arm64-v8a` 原生库；`e2e` 变体保留 AAR 的 `arm64-v8a` 与 `x86_64`，用于真机和模拟器。
+- Compose Material 3、AndroidX Navigation、页面级 `ViewModel`；会话随 `sessionEpoch` 重建导航和缓存。
+- 凭据由 Android Keystore 加密后写入 `noBackupFilesDir`，Go 只持有文档读写接口；旧版 `session.json` 会迁移并在校验可读后删除。
 
-尚未接入：附件选择/上传、图片查看器与表情面板、编辑器 UBB 工具栏、分享 Intent、
-真机生命周期与旋转验收。当前 APK 为 debug 签名预览。
+## 功能
+
+- 登录、网页登录诊断、会话恢复、保存账号、切换/移除账号和退出；切号清空阅读缓存，旧回包按代际丢弃。
+- 搜索：AI 搜索明确显示未配置；全站标题、作者和指定版面搜索，分页、部分板块失败提示和同参重试。
+- 浏览：分区树、版面、置顶折叠、主题/楼层分页、时间线、今日十大、版面推荐、收藏版面和文章收藏、阅读历史。
+- 阅读：图文正文、UBB 样式、站内表情、头像、楼层引用、匿名作者、复制正文/链接、点赞/点踩、收藏；超时或坏数据保留当前正文并提供同参重试；返回版面保持原列表位置。
+- 创作：新帖、主题回复、楼层回复、编辑、删除、草稿自动保存与恢复、账号隔离、匿名/签名/邮件提醒/转出、附件选择/上传/删除；服务器成功但本地清理失败时只提交一次并明确提示。
+- 互动：单选投票和竞猜读取/提交，结果与权限状态；多选投票协议字段仍待确认。
+- 消息：联系人会话、收发箱、写信、回复、转发、删除、回复/@ 提醒及已读。
+- 个人中心：资料、发私信、黑名单、阅读历史清空、主题/配色/字号/IPv6 设置、缓存清理、退出登录、论坛发布信息与字体许可证。
+- 系统：edge-to-edge 系统栏、IME insets、手势/三键返回、横屏双栏阅读（版面列表 + 正文）、Activity 重建恢复、系统文件选择器保存图片、GIF/图片缩放。
+
+## 构建与验证
+
+需要 Android SDK、NDK `28.2.13676358`、JDK 17+ 和 Go；Gradle Wrapper 锁定 8.14.3 与官方 SHA-256。
 
 ```sh
-go run ./tools/dev build android
+go run ./tools/dev check                         # core/tools/desktop + Android JVM 测试与 lint
+go run ./tools/dev check --scope android         # 只跑 Android 检查
+go run ./tools/dev build android                 # ARM64 预览包
+go run ./tools/dev e2e android --serial <serial> # 每条用例独立跑，需已连接设备
 ```
 
-输出 `dist/android/`：`BYR-Client-android-arm64.apk`、字体许可证与 `manifest.json`。
-构建需要 `ANDROID_HOME`（SDK）、NDK 和 JDK；正式签名密钥尚未配置。
+- 预览包输出 `dist/android/`：`BYR-Client-android-arm64.apk`、`FONT-LICENSE.txt`、`manifest.json`。当前为 debug 签名预览，`manifest.json` 记录 SHA-256、版本、目标 SDK 和 ABI。
+- E2E 输出 `build/e2e/<时间戳>/`：每条用例的 `am instrument` 日志、失败截图、过滤后的 Logcat、夹具状态、`junit.xml` 和 APK 指纹清单。
+- 夹具端口默认 17462，通过 `adb reverse` 暴露给测试包；Go 桥只允许回环地址的测试出口，生产变体使用真实源站。测试账号 `fixture` / `fixture-password`，`fixture-two` 用于多账号。
+- 测试包安装使用 `adb -s <serial> install -r -t`；所有 adb 调用都锁定显式序列号。实体手机需被 `adb devices` 识别后才会执行同一套用例。Runner 对会写 `/sdcard/Download` 或修改 `wm size`/`density`/旋转的 3 条用例做模拟器专用限制，实体设备在 JUnit 标 `skipped`；附件按需推送并校验/清理；失败截图仅模拟器，Logcat 只取项目 Tag 的有限尾部；`--port` 只改宿主端口，设备端固定 `tcp:17462`，结束只清理本次创建的 reverse。
 
-图片查看器的「保存」打开 Android 系统文件选择器，写入原图字节。取消选择后回到查看器，写入失败时可重试。主题阅读仅为可见的媒体安排加载和动画，正文图片使用固定占位避免加载时挤动楼层位置。
-
-### 系统栏验收
-
-- 在浅色、深色和奶龙黄下，从标签页进入单栏主题或发帖页再返回：有底栏时，系统导航区和底栏同色；无底栏时，系统导航区使用页面背景色。状态栏跟随顶部表面。
-- 分别使用手势和三键导航，确认底栏按钮都在系统区域上方；在发帖页弹出和收起输入法，确认正文和提交操作仍可在可用区域内滚动到达。Android 7.x（API 24–25）的三键只能用白色图标，系统导航栏保留黑底以确保可读。
-- `internal/ui/insets_test.go` 用小屏、横向侧边三键、宽屏分栏和 IME inset 验证布局及窗口色。生产 Activity 的竖屏锁定不变。
-
-## 技术探针（probes/gio/）
-
-离线验证中文输入、文本选择、长列表和自定义绘制，不登录、不访问论坛；继续作为
-Gio 能力对照，不随生产 Android 模块发布。
-
-```sh
-go run ./tools/dev check --scope gio-probe
-go run ./tools/dev build android-probe --framework gio
-```
-
-技术探针输出在 `dist/evaluation/android/gio/`，包名与正式客户端分开。
-
-参见 [选型比较](../../docs/客户端/安卓/界面框架选型.md)、[验证与实机检查表](../../docs/客户端/安卓/客户端与实机验证记录.md)。
+真机、线上账号写入、正式签名和生产站点验证不属于本地默认流程；未执行的项目按「未运行」记录，不写成通过。

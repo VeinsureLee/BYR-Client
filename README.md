@@ -8,8 +8,8 @@
 | --- | --- |
 | PC | MyGo v0.9.1；登录、论坛阅读、发帖编辑、附件、收藏、时间线、消息、个人设置与全站标题搜索；AI 搜索暂未配置 |
 | 共享核心 | 纯 Go 标准库；完整迁移的论坛接口、搜索用例、会话、发帖规则、草稿、历史、私信聚合、UBB 与共享资源 |
-| Android | Gio v0.10.3 生产预览；登录、分区/版面/主题阅读、时间线、收藏、发帖回复、点赞踩/收藏与全站标题搜索；ARM64 debug 预览，待真机验收 |
-| 验证范围 | 本地合约与交互、Windows 原生菜单点击、真实只读接口、各模块 test/vet；线上写入与 Android 实机尚待验收 |
+| Android | Kotlin + Jetpack Compose（`apps/android/`，Gradle Wrapper）；登录、分区/版面/主题阅读、时间线、收藏、发帖回复/编辑/删除、附件、搜索、消息、个人设置；ARM64 debug 预览，真机验收待执行 |
+| 验证范围 | 本地合约与交互、Windows 原生菜单点击、真实只读接口、各模块 test/vet、Android 模拟器 E2E；线上写入与 Android 实机尚待验收 |
 
 ## 目录
 
@@ -20,23 +20,23 @@ core/
   local/                      # 按账号隔离的草稿、历史、偏好与序列化
   content/                    # UBB 正文解析、图片/文件标记、Unicode 编辑操作
   resources/                  # 201 个原有 GIF；fonts/ 共享中文字体与许可证
+  portable/                   # gomobile AAR 门面，供 Android 复用共享核心
 apps/
   desktop/
     internal/bootstrap/       # 显式组装核心与平台适配器
     internal/desktop/         # MyGo 页面、导航、异步任务和 UI 状态
     internal/platform/        # 系统凭据库、文件、对话框、剪贴板与浏览器
   android/
-    decision.json             # 已选择 Gio 生产模块
-    app/                      # Gio 生产 Android 客户端
-    probes/gio/               # 独立技术验证模块（保留）
+    app/                      # Kotlin/Compose Android 客户端（Gradle）
+    gradle/                   # Gradle Wrapper 与版本目录
 tools/                        # 模块检查、构建、完整归档与校验
 docs/                         # 架构、功能对照、选型及构建说明
 build/                        # 中间输出与本地渲染截图，不提交
-dist/                         # 按平台分类的可执行软件与评估 APK，不提交
+dist/                         # 按平台分类的可执行软件与预览 APK，不提交
 ```
 
-各模块独立维护依赖。根工作区聚合核心、桌面和工具；Android 生产模块与 Gio 探针
-都使用 `GOWORK=off`，通过相对 `replace` 引用同一份核心源码，不把 Gio 依赖混入桌面工作区。
+各模块独立维护依赖。根工作区聚合核心、桌面和工具；Android 工程由 Gradle 独立解析依赖，
+经 `core/portable` 生成的 gomobile AAR 复用共享核心，不把 Android 依赖混入桌面工作区。
 
 ## 开发
 
@@ -45,7 +45,6 @@ dist/                         # 按平台分类的可执行软件与评估 APK�
 ```sh
 go run ./tools/dev check
 go run ./tools/dev check --scope android
-go run ./tools/dev check --scope gio-probe
 go run ./tools/dev check android-core
 go run ./tools/dev run desktop
 ```
@@ -64,8 +63,8 @@ go run ./tools/dev run desktop
 go run ./tools/dev build desktop --target windows/amd64 --installer
 go run ./tools/dev build desktop --target linux/amd64
 go run ./tools/dev build desktop --target darwin/arm64
-go run ./tools/dev build android-probe --framework gio
 go run ./tools/dev build android
+go run ./tools/dev e2e android --serial <adb-serial>
 ```
 
 ```text
@@ -79,23 +78,21 @@ dist/android/
   BYR-Client-android-arm64.apk
   FONT-LICENSE.txt
   manifest.json
-dist/evaluation/android/gio/
-  BYR-Gio-Probe.apk
-  FONT-LICENSE.txt
-  manifest.json
 ```
 
 Windows 使用 `--installer` 生成 setup 安装程序；安装包未做代码签名，SmartScreen 仍可能提示
 “未知发布者”，需要发布签名证书才能消除。桌面 ZIP 包含完整运行目录和字体许可证。跨平台编译不代替目标系统运行验收。
-Android 生产 APK 使用包名 `cn.byr.bbs.byrclient`、ARM64、debug 签名，构建前需要
-`ANDROID_HOME`（以及可用的 NDK/JDK）；在提供发布签名密钥前不会作为正式商店版本。
-技术探针仍使用独立包名 `cn.byr.bbs.byr_client.gioprobe`，保留作框架对照。
+Android 预览 APK 使用包名 `cn.byr.bbs.byrclient`、ARM64、debug 签名；E2E 变体使用
+`cn.byr.bbs.byrclient.e2e`，安装和清数据只针对该包。构建前需要 `ANDROID_HOME`、NDK
+`28.2.13676358` 与 JDK 17+；在提供发布签名密钥前不会作为正式商店版本。
 
 - [开发文档导航](docs/文档导航.md)
 - [迁移功能对照与验收边界](docs/总体架构/功能迁移与验收范围.md)
 - [架构与设计模式](docs/总体架构/项目架构与运行流程.md)
-- [Android：Fyne / Gio 的选择](docs/客户端/安卓/界面框架选型.md)
-- [Android 客户端与 Gio 验证](docs/客户端/安卓/客户端与实机验证记录.md)
+- [Android 原生客户端与真机测试方案](docs/客户端/安卓/原生客户端与真机测试方案.md)
+- [Android 客户端与实机验证记录](docs/客户端/安卓/客户端与实机验证记录.md)
+- [Android 工程与命令](apps/android/README.md)
+- [历史：Android 界面框架选型](docs/客户端/安卓/界面框架选型.md)
 - [构建流程](docs/构建与发布/模块检查与打包流程.md)
 
 测试使用本地模拟服务，不需要真实论坛账号，不会向线上发布帖子或发送站内信。
