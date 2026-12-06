@@ -1,10 +1,14 @@
 package cn.byr.bbs.byrclient
 
+import android.content.ContentUris
 import android.os.Build
+import android.provider.MediaStore
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -13,8 +17,15 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
@@ -98,31 +109,138 @@ class ForumFlowsTest {
     fun savesImageThroughTheSystemPicker() {
         requireEmulator("savesImageThroughTheSystemPicker")
         clearImageCache()
-        shell("find /sdcard/Download -maxdepth 1 -name fixture*.png -delete")
+        clearSavedFixture()
+        // The app's own MediaStore namespace is the evidence: the instrumentation
+        // shell sees the public folder through a different storage namespace, so
+        // `ls /sdcard/Pictures/...` cannot confirm this save. Drop any row an
+        // earlier attempt left behind so it cannot stand in for this run.
+        val resolver = InstrumentationRegistry.getInstrumentation().targetContext.contentResolver
+        runCatching {
+            resolver.delete(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                "${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?",
+                arrayOf("fixture%"),
+            )
+        }
+        // Rows from an earlier install survive `pm clear`, so remember the newest
+        // existing one and require a strictly newer row for this run.
+        fun newestFixtureId(): Long {
+            var newest = -1L
+            resolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Images.Media._ID),
+                "${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?",
+                arrayOf("fixture%.png"),
+                "${MediaStore.Images.Media._ID} DESC",
+            )?.use { cursor -> if (cursor.moveToFirst()) newest = cursor.getLong(0) }
+            return newest
+        }
+        var saved: android.net.Uri? = null
         try {
             openThread()
             device.onNodeWithTag("thread-articles").performScrollToNode(hasText("这是离线验收正文", substring = true))
             awaitTag("post-image", 20_000)
             device.onNodeWithTag("post-image").performClick()
             awaitTag("media-image", 20_000)
+            val baseline = newestFixtureId()
+            // The default action writes into the app's system gallery album
+            // instead of opening the document picker.
             device.onNodeWithTag("media-save").performClick()
-            val ui = androidx.test.uiautomator.UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-            device.waitUntil(timeoutMillis = 20_000) { ui.currentPackageName != "cn.byr.bbs.byrclient.e2e" }
-            val save = ui.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("SAVE")), 15_000)
-                ?: ui.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("Save")), 10_000)
-                ?: ui.wait(
-                    androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.textContains("SAVE")),
-                    10_000,
-                )
-            checkNotNull(save) { "system document picker has no Save action" }
-            save.click()
-            device.waitUntil(timeoutMillis = 20_000) { hasTag("media-image") }
-            device.waitUntil(timeoutMillis = 10_000) {
-                shell("ls /sdcard/Download").lineSequence().any { it.trim() == "fixture.png" }
-            }
+            awaitTag("media-save-success", 20_000)
+            saved = assertSavedFixturePicture(baseline)
         } finally {
-            shell("find /sdcard/Download -maxdepth 1 -name fixture*.png -delete")
+            saved?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
+            clearSavedFixture()
         }
+    }
+
+    /**
+     * The newest row the app registered for the fixture picture, checked for the
+     * album path, a completed (non-pending) write, a non-zero size and readable
+     * bytes. The system picker returns before the file lands, so the reader
+     * retries the row until the write finishes. Rows from an earlier install are
+     * not removed by `pm clear`, and the platform then renames the new file to
+     * `fixture (1).png`, so the row is matched by name prefix and newest `_ID`
+     * above [baselineId] rather than by the exact display name.
+     */
+    @Suppress("DEPRECATION") // DATA is the only pre-scoped-storage location column.
+    private fun assertSavedFixturePicture(baselineId: Long): android.net.Uri {
+        val resolver = InstrumentationRegistry.getInstrumentation().targetContext.contentResolver
+        // RELATIVE_PATH and IS_PENDING arrived with scoped storage; older images
+        // are checked through their absolute path instead.
+        val scoped = Build.VERSION.SDK_INT >= 29
+        val columns = if (scoped) {
+            arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.RELATIVE_PATH,
+                MediaStore.Images.Media.SIZE,
+                MediaStore.Images.Media.IS_PENDING,
+            )
+        } else {
+            arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.DATA,
+                MediaStore.Images.Media.SIZE,
+            )
+        }
+        val album = "Pictures/BYR Client"
+        var id = -1L
+        var name = "fixture.png"
+        var location = ""
+        var size = -1L
+        var pending = 0
+        device.waitUntil(timeoutMillis = 20_000) {
+            id = -1L
+            location = ""
+            size = -1L
+            pending = 0
+            resolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                columns,
+                // A row left by an earlier install (or an earlier attempt in this
+                // run) makes the system write "fixture (1).png" instead, so match
+                // the whole fixture family and take the newest row.
+                "${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?",
+                arrayOf("fixture%.png"),
+                "${MediaStore.Images.Media._ID} DESC",
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    id = cursor.getLong(0)
+                    name = cursor.getString(1).orEmpty().ifEmpty { "fixture.png" }
+                    location = cursor.getString(2).orEmpty()
+                    size = cursor.getLong(3)
+                    if (scoped) pending = cursor.getInt(4)
+                }
+            }
+            id > baselineId && pending == 0 && size > 0
+        }
+        check(id > baselineId) { "$name was not registered for this run in MediaStore" }
+        check(pending == 0) { "$name is still pending in MediaStore" }
+        check(size > 0) { "$name is empty in MediaStore" }
+        if (scoped) {
+            check(location.trimEnd('/') == album) {
+                "$name landed in $location instead of $album"
+            }
+        } else {
+            val fileName = location.substringAfterLast('/')
+            check(location.startsWith("/storage/emulated/0/$album/") &&
+                fileName.startsWith("fixture") && fileName.endsWith(".png")) {
+                "$name landed at $location instead of $album"
+            }
+        }
+        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: error("$name at $uri is not readable")
+        check(bytes.size.toLong() == size) {
+            "MediaStore reports $size bytes for $name but the stream holds ${bytes.size}"
+        }
+        check(bytes.size > 8 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte() &&
+            bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte()) {
+            "the saved $name does not start with a PNG signature"
+        }
+        return uri
     }
 
     @Test
@@ -205,13 +323,12 @@ class ForumFlowsTest {
         awaitTag("top-article-Test-109", 20_000)
         device.onNodeWithTag("top-article-Test-109").assertIsDisplayed()
 
-        device.onNodeWithTag("home-more").performClick()
-        awaitTag("home-timeline")
+        // 时间线 is a peer module of 今日十大; choosing it swaps the feed in
+        // place and keeps the home screen, so no separate route is pushed.
         device.onNodeWithTag("home-timeline").performClick()
-        awaitTag("timeline-screen", 20_000)
+        awaitRequests("GET /open/favorpost.json")
         awaitTextContains("测试主题")
-        device.onNodeWithTag("back").performClick()
-        awaitTag("sections-screen")
+        device.onNodeWithTag("home-top").performClick()
         awaitTag("top-screen", 20_000)
 
         device.onNodeWithTag("home-more").performClick()
@@ -323,7 +440,7 @@ class ForumFlowsTest {
         device.onNodeWithTag("tab-messages").performClick()
         awaitTag("contact-author")
         clickInPage("contact-author")
-        awaitText("测试站内信")
+        awaitTextContains("测试站内信")
         device.onNodeWithTag("conversation-send").performClick()
         awaitTag("mail-title")
         val title = "原生私信离线验收 ${System.nanoTime()}"
@@ -331,8 +448,10 @@ class ForumFlowsTest {
         device.onNodeWithTag("mail-content").performTextReplacement("离线会话回复")
         clickInPage("mail-send")
         awaitTag("conversation-list")
-        awaitText("测试站内信")
-        device.onNodeWithTag("conversation-list").performScrollToNode(hasText("我 · $title"))
+        awaitTextContains("测试站内信")
+        // The bubble renders 「我 · 标题」 together with the timestamp, so match
+        // the title as a substring instead of the whole annotated label.
+        device.onNodeWithTag("conversation-list").performScrollToNode(hasText("我 · $title", substring = true))
         awaitText("离线会话回复")
         awaitRequests("POST /open/mail/send.json")
     }
@@ -393,8 +512,7 @@ class ForumFlowsTest {
             "POST",
             "/__fixture/unauthorized?path=" + URLEncoder.encode("/open/threads/Test/101.json", "UTF-8"),
         )
-        clickInPage("thread-more")
-        awaitTag("thread-refresh")
+        awaitTag("thread-refresh", 20_000)
         device.onNodeWithTag("thread-refresh").performClick()
         awaitTag("thread-retry", 20_000)
         awaitTextContains("请重新登录")
@@ -444,12 +562,195 @@ class ForumFlowsTest {
     }
 
     @Test
+    fun searchResolvesAChineseBoardTitleToItsCode() {
+        loginFixture()
+        device.onNodeWithTag("search-mode-all").performClick()
+        device.onNodeWithTag("search-query").performTextReplacement("测试")
+        // The field accepts the display name; the request still carries the code.
+        device.onNodeWithTag("search-board").performTextReplacement("测试版面")
+        device.onNodeWithTag("search-submit").performClick()
+        awaitTag("article-101", 20_000)
+        awaitRequests("GET /open/search/article.json")
+        assertEquals("Test", lastSearch().optString("board"))
+    }
+
+    @Test
+    fun audioAttachmentPlaysAndPausesInline() {
+        openThread()
+        fixture("POST", "/__fixture/audio")
+        // The reader caches loaded pages, so pull the seeded attachment in.
+        refreshThread()
+        device.onNodeWithTag("thread-articles").performScrollToNode(hasText("话音测试.wav", substring = true))
+        // The play control waits in the floor body; nothing is fetched until it is pressed.
+        awaitText("播放", 20_000)
+        assertEquals(0, requestCount("GET /uploads/audio-1.wav"))
+        device.onNodeWithText("播放").performClick()
+        // The player lives in the thread itself; no separate audio page is pushed.
+        awaitTag("media-audio", 20_000)
+        check(!hasTag("media-audio-screen")) { "the audio opened a separate player page" }
+        check(hasTag("thread-screen")) { "the player left the thread screen" }
+        check(hasTag("thread-refresh")) { "the thread header was replaced by the player" }
+        // The fixture carries a single attachment, so one play/pause tag is enough.
+        awaitAudioToggle("暂停", 20_000)
+        awaitRequests("GET /uploads/audio-1.wav")
+        clickAudioToggle("暂停")
+        awaitAudioToggle("播放", 10_000)
+        check(!hasTag("media-audio-screen")) { "pausing navigated to a separate audio page" }
+        check(hasTag("thread-refresh")) { "pausing lost the thread header" }
+    }
+
+    @Test
+    fun rootPagesAndThreadSwipeInTheReadingDirection() {
+        loginFixture()
+        // Root tabs slide between adjacent browsing pages from the mid body,
+        // clear of the system edge-gesture zones.
+        awaitTag("search-screen")
+        device.onNodeWithTag("search-screen").performTouchInput {
+            swipeLeft(startX = width * 0.8f, endX = width * 0.2f)
+        }
+        awaitTag("sections-screen", 20_000)
+        device.onNodeWithTag("sections-screen").performTouchInput {
+            swipeRight(startX = width * 0.2f, endX = width * 0.8f)
+        }
+        awaitTag("search-screen", 20_000)
+
+        // An edge-inward horizontal swipe on a detail page returns to the list.
+        openThread()
+        device.onNodeWithTag("thread-screen").performTouchInput {
+            swipe(
+                start = Offset(left + 20.dp.toPx(), centerY),
+                end = Offset(left + width * 0.5f, centerY),
+            )
+        }
+        awaitTag("board-screen", 20_000)
+    }
+
+    @Test
+    fun longMailExpandsAndCollapsesTheFullBody() {
+        loginFixture()
+        fixture("POST", "/__fixture/long-mail")
+        device.onNodeWithTag("tab-messages").performClick()
+        awaitTag("contact-author")
+        device.onNodeWithText("收件箱").performClick()
+        awaitTag("mail-inbox-1", 20_000)
+        device.onNodeWithTag("mail-inbox-1").performClick()
+        awaitTag("mail-preview-toggle-inbox-1", 20_000)
+        // Collapsed: the plain preview is clamped to three lines, so the tail
+        // text lives in one short Text node.
+        device.onNodeWithTag("mail-preview-toggle-inbox-1").assertTextContains("展开全文")
+        val previewHeight = tailTextHeight()
+        clickInPage("mail-preview-toggle-inbox-1")
+        device.waitUntil(timeoutMillis = 12_000) { tagText("mail-preview-toggle-inbox-1").contains("收起") }
+        // Expanded: every paragraph, including the tail text, is in the body.
+        device.onNodeWithText("长私信结尾", substring = true).performScrollTo().assertIsDisplayed()
+        awaitTextContains("长私信正文第 60 段")
+        val fullHeight = tailTextHeight()
+        check(fullHeight > previewHeight) {
+            "expanding did not reveal the full letter ($previewHeight -> $fullHeight)"
+        }
+        clickInPage("mail-preview-toggle-inbox-1")
+        device.waitUntil(timeoutMillis = 12_000) { tagText("mail-preview-toggle-inbox-1").contains("展开全文") }
+        val collapsedHeight = tailTextHeight()
+        check(collapsedHeight < fullHeight) {
+            "collapsing did not shrink the letter back to a preview ($collapsedHeight)"
+        }
+    }
+
+    /** Tallest laid-out node carrying the long-mail tail text, in pixels. */
+    private fun tailTextHeight(): Float =
+        device.onAllNodes(hasText("长私信结尾", substring = true))
+            .fetchSemanticsNodes()
+            .maxOfOrNull { it.boundsInRoot.height }
+            ?: error("long mail tail text is not laid out")
+
+    @Test
+    fun shortMailWithMediaShowsItsBodyWithoutAnExpandMenu() {
+        loginFixture()
+        fixture("POST", "/__fixture/short-mail-media")
+        device.onNodeWithTag("tab-messages").performClick()
+        awaitTag("contact-author")
+        device.onNodeWithText("收件箱").performClick()
+        awaitTag("mail-inbox-1", 20_000)
+        device.onNodeWithTag("mail-inbox-1").performClick()
+        // The image URL is long and the mail carries an attachment, but the
+        // visible text is one short line, so the body renders in full instead
+        // of folding behind an expand menu.
+        awaitTextContains("短私信正文")
+        awaitTag("post-image", 20_000)
+        check(!hasTag("mail-preview-toggle-inbox-1")) {
+            "a short mail with media offered an expand menu"
+        }
+    }
+
+    @Test
+    fun threadPagesInFloorsAndKeepsTheAuthorFilter() {
+        openThread()
+        fixture("POST", "/__fixture/floors?count=32")
+        refreshThread()
+        awaitTag("floor-9001", 20_000)
+
+        // Filtering by the original poster keeps only floors authored by them.
+        // The first screen shows the topic and the first replies; later floors
+        // are not composed until the lazy list scrolls to them, so drive the
+        // filtered list instead of expecting every off-screen floor to exist.
+        device.onNodeWithTag("floor-more-101").performClick()
+        awaitTag("floor-only-author-101", 20_000)
+        device.onNodeWithTag("floor-only-author-101").performClick()
+        awaitTag("thread-author-filter-label", 20_000)
+        device.onNodeWithTag("thread-author-filter-label").assertTextContains("author", substring = true)
+        device.onNodeWithTag("thread-articles").performScrollToNode(hasTestTag("floor-9002"))
+        awaitTag("floor-9002", 20_000)
+        check(!hasTag("floor-9001")) { "a floor by another author survived the filter" }
+
+        // Reaching the end of the first batch asks the backend for the next page
+        // while the filter is still on. Scroll to the last floor of this author
+        // in that batch (index arithmetic would depend on how many replies the
+        // batch holds), then overscroll with a real swipe.
+        device.onNodeWithTag("thread-articles").performScrollToNode(hasTestTag("floor-9028"))
+        val before = requestCount("GET /open/threads/Test/101.json")
+        var pulls = 0
+        while (requestCount("GET /open/threads/Test/101.json") == before && pulls < 6) {
+            device.onNodeWithTag("thread-articles").performTouchInput { swipeUp() }
+            device.waitForIdle()
+            pulls++
+        }
+        check(requestCount("GET /open/threads/Test/101.json") > before) {
+            "scrolling to the end did not request the next floor page"
+        }
+        device.onNodeWithTag("thread-author-filter-label").assertTextContains("author", substring = true)
+        // The next page arrives asynchronously; poll the scroll until the last
+        // seeded floor is composed, then confirm its body.
+        device.waitUntil(timeoutMillis = 20_000) {
+            runCatching {
+                device.onNodeWithTag("thread-articles")
+                    .performScrollToNode(hasTestTag("floor-9032"))
+            }.isSuccess
+        }
+        awaitTag("floor-9032", 20_000)
+        awaitTextContains("分页测试回帖 32")
+        // Appending must not drop the active filter.
+        device.onNodeWithTag("thread-author-filter-label").assertTextContains("author", substring = true)
+
+        // Clearing the filter reveals the other author again while both pages
+        // stay in the list.
+        device.onNodeWithTag("thread-clear-author-filter").performClick()
+        device.waitUntil(timeoutMillis = 12_000) { !hasTag("thread-author-filter-label") }
+        device.onNodeWithTag("thread-articles").performScrollToNode(hasTestTag("floor-9001"))
+        awaitTag("floor-9001", 20_000)
+        device.onNodeWithTag("thread-articles").performScrollToNode(hasTestTag("floor-9032"))
+        awaitTag("floor-9032", 20_000)
+        device.onNodeWithTag("thread-articles").performScrollToIndex(0)
+        device.onNodeWithTag("thread-title").assertTextContains("测试主题")
+        device.onNodeWithTag("thread-articles").performScrollToNode(hasTestTag("floor-101"))
+        awaitTag("floor-101", 20_000)
+    }
+
+    @Test
     fun failedThreadRefreshKeepsBodyAndSameParameterRetryRecovers() {
         openThread()
         awaitTextContains("这是离线验收正文")
         fixture("POST", "/__fixture/fail?path=" + URLEncoder.encode("/open/threads/Test/101.json", "UTF-8"))
-        clickInPage("thread-more")
-        awaitTag("thread-refresh")
+        awaitTag("thread-refresh", 20_000)
         device.onNodeWithTag("thread-refresh").performClick()
         awaitTag("thread-retry", 20_000)
         // The previous body must stay readable while the refresh failed.
@@ -669,7 +970,10 @@ class ForumFlowsTest {
         loginFixture()
         device.onNodeWithTag("tab-sections").performClick()
         awaitTag("sections-screen")
-        clickInPage("all-sections")
+        // 全部分区 lives in the home overflow menu since the module reshuffle.
+        device.onNodeWithTag("home-more").performClick()
+        awaitTag("all-sections", 20_000)
+        device.onNodeWithTag("all-sections").performClick()
         awaitTag("section-0")
         clickInPage("section-0")
         awaitTag("board-Test")
@@ -685,8 +989,8 @@ class ForumFlowsTest {
 
     private fun refreshThread() {
         val before = requestCount("GET /open/threads/Test/101.json")
-        clickInPage("thread-more")
-        awaitTag("thread-refresh")
+        // Refresh is a root app-bar action owned by the thread, not a menu item.
+        awaitTag("thread-refresh", 20_000)
         device.onNodeWithTag("thread-refresh").performClick()
         device.waitUntil(timeoutMillis = 20_000) {
             requestCount("GET /open/threads/Test/101.json") > before
@@ -732,6 +1036,36 @@ class ForumFlowsTest {
     private fun clearImageCache() {
         val media = java.io.File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "BYR-Client/media")
         media.listFiles { file -> file.name.startsWith("image-") }?.forEach { it.delete() }
+    }
+
+    /** Remove the fixture picture from both MediaStore and the legacy album. */
+    private fun clearSavedFixture() {
+        runCatching {
+            shell("""content delete --uri content://media/external/images/media --where "_display_name LIKE 'fixture%'"""")
+        }
+        runCatching { shell("""rm -f "/sdcard/Pictures/BYR Client"/fixture*.png""") }
+    }
+
+    private fun tagText(tag: String): String =
+        device.onNodeWithTag(tag).fetchSemanticsNode()
+            .config[SemanticsProperties.Text].joinToString("") { it.text }
+
+    /** Labels of every `media-audio-toggle` on screen, in tree order. */
+    private fun audioToggleLabels(): List<String> =
+        device.onAllNodesWithTag("media-audio-toggle")
+            .fetchSemanticsNodes(atLeastOneRootRequired = false)
+            .map { node ->
+                node.config.getOrElse(SemanticsProperties.Text) { emptyList() }.joinToString("") { it.text }
+            }
+
+    private fun awaitAudioToggle(label: String, timeout: Long = 12_000) {
+        device.waitUntil(timeoutMillis = timeout) { audioToggleLabels().any { it.contains(label) } }
+    }
+
+    private fun clickAudioToggle(label: String) {
+        val index = audioToggleLabels().indexOfFirst { it.contains(label) }
+        check(index >= 0) { "no $label audio toggle is on screen" }
+        device.onAllNodesWithTag("media-audio-toggle")[index].performClick()
     }
 
     private fun isEmulator(): Boolean =

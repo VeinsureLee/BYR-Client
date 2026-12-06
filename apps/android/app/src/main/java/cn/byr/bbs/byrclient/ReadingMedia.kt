@@ -11,31 +11,21 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.view.View
-import android.webkit.MimeTypeMap
 import android.widget.ImageView
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Button
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,14 +35,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.LinkAnnotation
@@ -67,19 +53,33 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 
-private data class MediaResult(val file: File? = null, val error: String = "")
+internal data class MediaResult(val file: File? = null, val error: String = "")
+
+/**
+ * Fetches one protected asset once. Callers that start a download only on a
+ * deliberate action (an in-place audio row) await this from their own
+ * [LaunchedEffect]; [readingAsset] wraps it for content that loads eagerly.
+ */
+internal suspend fun readingFetch(model: ForumViewModel, url: String): MediaResult {
+    if (url.isBlank()) return MediaResult()
+    return try {
+        MediaResult(file = model.asset(url))
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        MediaResult(error = failure.message.orEmpty().ifBlank { "无法加载文件" })
+    }
+}
 
 @Composable
 private fun readingAsset(model: ForumViewModel, url: String, revision: Int = 0): MediaResult {
@@ -87,13 +87,7 @@ private fun readingAsset(model: ForumViewModel, url: String, revision: Int = 0):
     LaunchedEffect(model, url, revision) {
         if (url.isBlank()) return@LaunchedEffect
         result = MediaResult()
-        try {
-            result = MediaResult(file = model.asset(url))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            result = MediaResult(error = failure.message.orEmpty().ifBlank { "无法加载文件" })
-        }
+        result = readingFetch(model, url)
     }
     return result
 }
@@ -123,29 +117,45 @@ internal fun ReadingAvatar(
 }
 
 @Composable
-internal fun ReadingBody(parts: List<JSONObject>, model: ForumViewModel, open: (Route) -> Unit) {
-    val groups = remember(parts) {
+internal fun ReadingBody(
+    parts: List<JSONObject>,
+    model: ForumViewModel,
+    open: (Route) -> Unit,
+    audio: ReadingAudioSession? = null,
+    audioScope: String = "",
+) {
+    val groups = remember(parts, audio != null) {
         val groups = mutableListOf<List<JSONObject>>()
         var inline = mutableListOf<JSONObject>()
+        fun flush() {
+            if (inline.isNotEmpty()) groups.add(inline)
+            inline = mutableListOf()
+        }
         for (part in parts) {
-            if (part.optInt("Kind") in listOf(1, 2)) {
-                if (inline.isNotEmpty()) groups.add(inline)
-                inline = mutableListOf()
+            val kind = part.optInt("Kind")
+            val standaloneAudio = audio != null && kind == 4 &&
+                readingAudioMime(part.readingText("URL"), part.readingText("Text")) != null
+            if (kind in listOf(1, 2) || standaloneAudio) {
+                flush()
                 groups.add(listOf(part))
             } else {
                 inline.add(part)
             }
         }
-        if (inline.isNotEmpty()) groups.add(inline)
+        flush()
         groups
     }
     SelectionContainer {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (group in groups) {
+            for ((groupIndex, group) in groups.withIndex()) {
                 when (val kind = group.first().optInt("Kind")) {
                     1, 2 -> {
                         val part = group.first()
-                        val label = part.readingText("Text").ifBlank { if (kind == 1) "查看图片" else "下载附件" }
+                        // The raw text is kept for audio rows so a blank label
+                        // falls back to the file name from the URL instead of
+                        // the generic download caption.
+                        val text = part.readingText("Text")
+                        val label = text.ifBlank { if (kind == 1) "查看图片" else "下载附件" }
                         val url = part.readingText("FullURL").ifBlank { part.readingText("URL") }
                         if (kind == 1) {
                             val preview = part.readingText("URL").ifBlank { url }
@@ -161,6 +171,11 @@ internal fun ReadingBody(parts: List<JSONObject>, model: ForumViewModel, open: (
                                 if (file != null) ReadingImage(Modifier.fillMaxSize(), label, file = file, maxPixels = 900)
                                 else Text(if (result.error.isNotEmpty()) "点此查看原图" else "正在加载图片", style = MaterialTheme.typography.bodySmall)
                             }
+                        } else if (audio != null && readingAudioMime(url, text) != null) {
+                            // A recognizable audio attachment plays in the
+                            // floor body; the player detail page is no longer
+                            // needed to start it.
+                            ReadingInlineAudio(audio, "$audioScope-$groupIndex", url, text, model)
                         } else {
                             TextButton(
                                 onClick = { open(Route("media", label, id = url, target = "file")) },
@@ -168,7 +183,19 @@ internal fun ReadingBody(parts: List<JSONObject>, model: ForumViewModel, open: (
                             ) { Text(label) }
                         }
                     }
-                    else -> ReadingParagraph(group)
+                    4 -> {
+                        // Only a recognizable audio link was split out into
+                        // its own group; other links stay in their paragraph.
+                        val part = group.first()
+                        val url = part.readingText("URL")
+                        if (audio != null && readingAudioMime(url, part.readingText("Text")) != null) {
+                            val label = part.readingText("Text").ifBlank { "音频" }
+                            ReadingInlineAudio(audio, "$audioScope-$groupIndex", url, label, model)
+                        } else {
+                            ReadingParagraph(group, open)
+                        }
+                    }
+                    else -> ReadingParagraph(group, open)
                 }
             }
         }
@@ -176,7 +203,7 @@ internal fun ReadingBody(parts: List<JSONObject>, model: ForumViewModel, open: (
 }
 
 @Composable
-private fun ReadingParagraph(parts: List<JSONObject>) {
+private fun ReadingParagraph(parts: List<JSONObject>, open: (Route) -> Unit) {
     val linkColor = MaterialTheme.colorScheme.primary
     val quoteColor = MaterialTheme.colorScheme.onSurfaceVariant
     val inline = remember(parts) {
@@ -203,6 +230,15 @@ private fun ReadingParagraph(parts: List<JSONObject>) {
                 val url = part.readingText("URL")
                 when {
                     kind == 3 && inline.containsKey("emoji-$index") -> appendInlineContent("emoji-$index", label.ifEmpty { "表情" })
+                    // A direct link whose URL announces an audio file opens the
+                    // in-app player instead of handing the authenticated URL to
+                    // a browser.
+                    kind == 4 && readingAudioMime(url) != null ->
+                        withLink(LinkAnnotation.Clickable(
+                            tag = "audio:$url",
+                            styles = TextLinkStyles(style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)),
+                            linkInteractionListener = { open(Route("media", label.ifBlank { "音频" }, id = url, target = "audio")) },
+                        )) { append(label) }
                     kind == 4 && Uri.parse(url).scheme?.lowercase(Locale.ROOT) in listOf("http", "https") ->
                         withLink(LinkAnnotation.Url(url, TextLinkStyles(style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)))) {
                             append(label)
@@ -222,101 +258,35 @@ private fun ReadingParagraph(parts: List<JSONObject>) {
 
 @Composable
 internal fun ReadingMedia(route: Route, model: ForumViewModel) {
-    val context = LocalContext.current
     var revision by remember(route.id) { mutableIntStateOf(0) }
     val result = readingAsset(model, route.id, revision)
-    var saving by remember { mutableStateOf(false) }
-    var saveError by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
-    val fileName = remember(route.id, route.label) {
-        val path = Uri.parse(route.id).lastPathSegment.orEmpty()
-        path.ifBlank { route.label }.replace(Regex("[/\\\\:]"), "-").ifBlank { "BYR-下载" }
+    val retry: () -> Unit = { revision++ }
+    val kind = readingMediaKind(route.id, route.label, route.target)
+    // A picture route with no usable extension may actually be an audio
+    // download; a signature check promotes it to the player. Known image
+    // extensions and explicit attachments never pay for the sniff.
+    val sniffed = remember(result.file, kind) {
+        if (result.file != null && kind != ReadingMediaKind.Audio && !readingLooksLikeImage(route.id, route.label)) {
+            sniffAudioMime(result.file)
+        } else null
     }
-    val extension = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
-        ?: if (route.target == "file") "application/octet-stream" else "image/*"
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { destination ->
-        val source = result.file
-        if (source != null && destination != null) {
-            saving = true
-            saveError = ""
-            scope.launch {
-                try {
-                    model.saveAsset(source, destination)
-                    Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    saveError = failure.message.orEmpty().ifBlank { "保存失败，请重试" }
-                } finally {
-                    saving = false
-                }
-            }
-        }
+    when {
+        sniffed != null -> ReadingAudioScene(route, model, result, retry)
+        kind == ReadingMediaKind.Image -> ReadingImageViewer(route, model, result, retry)
+        kind == ReadingMediaKind.Audio -> ReadingAudioScene(route, model, result, retry)
+        else -> ReadingFileScene(route, model, result, retry)
     }
-    Column(Modifier.fillMaxSize().testTag("media-screen").padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val file = result.file
-        if (file == null) {
-            if (result.error.isNotEmpty()) ReadingFailure(result.error, "media-retry") { revision++ }
-            else LinearProgressIndicator(Modifier.fillMaxWidth().testTag("media-loading"))
-        } else {
-            if (route.target != "file") {
-                var scale by remember(route.id) { mutableStateOf(1f) }
-                var offset by remember(route.id) { mutableStateOf(Offset.Zero) }
-                var viewport by remember { mutableStateOf(IntSize.Zero) }
-                fun adjust(zoom: Float, pan: Offset = Offset.Zero) {
-                    scale = (scale * zoom).coerceIn(.25f, 4f)
-                    val boundsX = viewport.width * ((scale - 1f) / 2).coerceAtLeast(0f)
-                    val boundsY = viewport.height * ((scale - 1f) / 2).coerceAtLeast(0f)
-                    offset = Offset((offset.x + pan.x).coerceIn(-boundsX, boundsX), (offset.y + pan.y).coerceIn(-boundsY, boundsY))
-                }
-                val transform = rememberTransformableState { zoom, pan, _ ->
-                    adjust(zoom, pan)
-                }
-                Box(
-                    Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .onSizeChanged { viewport = it }.transformable(transform).testTag("media-image"),
-                ) {
-                    ReadingImage(
-                        Modifier.fillMaxSize().graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offset.x
-                            translationY = offset.y
-                        },
-                        route.label.ifBlank { "原图" }, file = file, maxPixels = 2400,
-                    )
-                }
-                Row(
-                    Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(onClick = { adjust(.8f) }, enabled = scale > .25f, modifier = Modifier.testTag("media-zoom-out")) { Text("缩小") }
-                    TextButton(onClick = { scale = 1f; offset = Offset.Zero }, modifier = Modifier.testTag("media-zoom-reset")) {
-                        Text("缩放 ${(scale * 100).toInt()}%")
-                    }
-                    TextButton(onClick = { adjust(1.25f) }, enabled = scale < 4f, modifier = Modifier.testTag("media-zoom-in")) { Text("放大") }
-                }
-            } else {
-                Text(fileName, style = MaterialTheme.typography.titleLarge)
-            }
-            if (saveError.isNotEmpty()) ReadingFailure(saveError, "media-save-error")
-            Button(
-                onClick = { launcher.launch(fileName) },
-                enabled = !saving,
-                modifier = Modifier.fillMaxWidth().testTag("media-save"),
-            ) {
-                Text(if (saving) "正在保存…" else if (route.target == "file") "保存附件" else "保存原图")
-            }
-        }
-    }
+}
+
+internal fun mediaFileName(raw: String, label: String): String {
+    val path = runCatching { Uri.parse(raw).lastPathSegment }.getOrNull().orEmpty()
+    return (path.ifBlank { label }).replace(Regex("[/\\\\:]"), "-").trim().ifBlank { "BYR-下载" }
 }
 
 private data class ImageContent(val drawable: Drawable? = null, val movie: Movie? = null)
 
 @Composable
-private fun ReadingImage(
+internal fun ReadingImage(
     modifier: Modifier,
     label: String,
     file: File? = null,

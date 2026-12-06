@@ -3,6 +3,7 @@ package cn.byr.bbs.byrclient
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -36,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
@@ -117,6 +120,7 @@ internal fun FlowMessages(model: ForumViewModel, open: (Route) -> Unit) {
                         preview = entry.flowText("Preview"),
                         time = entry.optLong("Time"),
                         tag = "contact-$username",
+                        leading = { ReadingAvatar(user, model, size = 40.dp, open = null) },
                     ) {
                         if (username.isNotBlank()) open(Route("conversation", id = username, label = user.flowUser()))
                     }
@@ -157,6 +161,7 @@ internal fun FlowMessages(model: ForumViewModel, open: (Route) -> Unit) {
                         time = entry.optLong("post_time"),
                         unread = !entry.optBoolean("is_read", true),
                         tag = "mail-$tab-$id",
+                        leading = { ReadingAvatar(entry.flowObject("user"), model, size = 40.dp, open = null) },
                     ) {
                         if (id.isNotBlank()) open(Route("mail", board = tab, id = id))
                     }
@@ -170,9 +175,10 @@ internal fun FlowMessages(model: ForumViewModel, open: (Route) -> Unit) {
 }
 
 /**
- * Dense two-line list row: name/title with an optional time on the right, then
- * a single-line preview. 48dp minimum height keeps the touch target while the
- * divider replaces the previous full-width card.
+ * Dense two-line list row: an optional leading avatar, name/title with an
+ * optional time on the right, then a single-line preview. 48dp minimum height
+ * keeps the touch target while the divider replaces the previous full-width
+ * card.
  */
 @Composable
 private fun FlowMessageRow(
@@ -181,47 +187,55 @@ private fun FlowMessageRow(
     time: Long = 0L,
     unread: Boolean = false,
     tag: String,
+    leading: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val stamp = if (time > 0L) readingDate(time.toString()) else ""
     Column(
-        Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp).testTag(tag).clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp).testTag(tag).clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (unread) {
-                Text(
-                    "•",
-                    Modifier.padding(end = 6.dp),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+            if (leading != null) {
+                Box(Modifier.padding(end = 12.dp)) { leading() }
             }
-            Text(
-                title.ifBlank { "无标题" },
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (stamp.isNotBlank()) {
-                Text(
-                    stamp, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
-                )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (unread) {
+                        Text(
+                            "•",
+                            Modifier.padding(end = 6.dp),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        title.ifBlank { "无标题" },
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (stamp.isNotBlank()) {
+                        Text(
+                            stamp, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                        )
+                    }
+                }
+                if (preview.isNotBlank()) {
+                    Text(
+                        preview,
+                        Modifier.padding(top = 2.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-        }
-        if (preview.isNotBlank()) {
-            Text(
-                preview,
-                Modifier.padding(top = 2.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
     HorizontalDivider(Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -231,10 +245,11 @@ private fun FlowMessageRow(
 internal fun FlowConversation(route: Route, model: ForumViewModel, open: (Route) -> Unit) {
     val resource = flowResource(model, "Conversation", flowArgs("contact" to route.id))
     val entries = resource.data.flowObjects()
+    val epoch by model.sessionEpoch.collectAsState()
     LazyColumn(
         Modifier.fillMaxSize().testTag("conversation-list"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         item("header") {
             Row(
@@ -260,6 +275,7 @@ internal fun FlowConversation(route: Route, model: ForumViewModel, open: (Route)
             mail.flowText("index").takeIf(String::isNotBlank)?.let { "$box-$it" } ?: "message-$box-$index"
         }) { _, item ->
             val mail = item.flowObject("Mail")
+            val user = mail.flowObject("user")
             val id = mail.flowText("index")
             val outgoing = item.optBoolean("Mine")
             val box = mail.flowText("box_name").takeIf { it == "inbox" || it == "outbox" } ?:
@@ -268,69 +284,74 @@ internal fun FlowConversation(route: Route, model: ForumViewModel, open: (Route)
                 title = (if (outgoing) "我 · " else "") + mail.flowText("title"),
                 time = mail.optLong("post_time"),
                 outgoing = outgoing,
+                avatar = if (outgoing) null else ({ ReadingAvatar(user, model, size = 32.dp, open = null) }),
                 onOpen = if (id.isBlank()) null else ({ open(Route("mail", board = box, id = id)) }),
                 openTag = "conversation-mail-$box-$id",
-            ) { FlowMessageBody(mail, model, open) }
+            ) { FlowMessagePreview(mail, box, id, epoch, model, open) }
         }
     }
 }
 
 /**
- * Chat bubble mirroring the reference client: mine on the right, theirs on the
- * left, short content hugging its text, long content capped at 72% of the
- * available width (440dp ceiling). The title row is the single-mail entry and
- * the timestamp is secondary.
+ * Dense chat bubble mirroring the reference client: mine on the right, theirs on
+ * the left with the sender's avatar. The subject is one small line hugging the
+ * top of the body and the time one small right-aligned line below it, so the
+ * body itself carries the 48dp touch target and the whole bubble opens the
+ * single mail. Long content is capped at 72% of the available width (440dp
+ * ceiling); short content still hugs its text.
  */
 @Composable
 private fun FlowMessageBubble(
     title: String,
     time: Long,
     outgoing: Boolean,
+    avatar: (@Composable () -> Unit)?,
     onOpen: (() -> Unit)?,
     openTag: String,
     content: @Composable () -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val bubbleWidth = (maxWidth * .72f).coerceAtMost(440.dp)
+        val gutter = if (avatar != null) 40.dp else 0.dp
+        val bubbleWidth = ((maxWidth * .72f).coerceAtMost(440.dp) - gutter).coerceAtLeast(120.dp)
         val container = if (outgoing) MaterialTheme.colorScheme.primaryContainer
             else MaterialTheme.colorScheme.surfaceVariant
         val foreground = if (outgoing) MaterialTheme.colorScheme.onPrimaryContainer
             else MaterialTheme.colorScheme.onSurface
-        Column(
+        val stamp = if (time > 0L) readingDate(time.toString()) else ""
+        Row(
             Modifier.fillMaxWidth(),
-            horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
+            horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
+            verticalAlignment = Alignment.Top,
         ) {
+            if (avatar != null) Box(Modifier.padding(end = 8.dp)) { avatar() }
             Surface(
                 color = container,
                 contentColor = foreground,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.widthIn(max = bubbleWidth),
+                modifier = Modifier.widthIn(max = bubbleWidth)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier)
+                    .testTag(openTag),
             ) {
                 Column(
-                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
-                    Row(
-                        Modifier.defaultMinSize(minHeight = 48.dp)
-                            .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier)
-                            .testTag(openTag),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            title.ifBlank { "无标题" },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = foreground.copy(alpha = .75f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        title.ifBlank { "无标题" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = foreground.copy(alpha = .75f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     content()
-                    val stamp = if (time > 0L) readingDate(time.toString()) else ""
                     if (stamp.isNotBlank()) {
                         Text(
                             stamp,
+                            Modifier.align(Alignment.End).padding(top = 1.dp),
                             style = MaterialTheme.typography.labelSmall,
-                            color = foreground.copy(alpha = .7f),
+                            color = foreground.copy(alpha = .72f),
+                            maxLines = 1,
                         )
                     }
                 }
@@ -339,15 +360,77 @@ private fun FlowMessageBubble(
     }
 }
 
+/**
+ * Text of the body that the reader can actually see: plain text, emoji and link
+ * labels keep their paragraph breaks, while images and attachments are ignored.
+ * Collapsing is decided from this text alone, so a short caption that carries a
+ * large image or a long URL does not push the mail into its folded state.
+ */
+private fun messageVisibleText(parts: List<JSONObject>): String = buildString {
+    for (part in parts) {
+        when (part.optInt("Kind")) {
+            0, 3, 4 -> append(part.flowText("Text"))
+        }
+    }
+}
+
+/**
+ * The body is parsed once and shared by the normal render and the length
+ * decision. Only mail whose visible text exceeds 180 characters or five
+ * non-empty lines folds to three lines; short text, attachment-only mail and a
+ * short caption plus attachment render in full. The expanded state is keyed by
+ * box + mail id + session epoch so it is remembered per mail and never leaks
+ * across accounts. [collapsedAttachments] is only emitted while folded: the
+ * full [ReadingBody] already renders every attachment through ParseContent, so
+ * rendering the slot there would duplicate them.
+ */
 @Composable
-private fun FlowMessageBody(mail: JSONObject, model: ForumViewModel, open: (Route) -> Unit) {
+private fun FlowMessagePreview(
+    mail: JSONObject,
+    box: String,
+    id: String,
+    epoch: Int,
+    model: ForumViewModel,
+    open: (Route) -> Unit,
+    collapsedAttachments: @Composable () -> Unit = {},
+    footer: @Composable () -> Unit = {},
+) {
     val body = mail.flowText("content")
     val parts = flowResource(
         model, "ParseContent", flowArgs("body" to body, "attachments" to mail.optJSONArray("attachment")),
     )
     val parsed = parts.data.flowObjects()
-    if (parsed.isEmpty() && body.isNotBlank()) Text(body)
-    else ReadingBody(parsed, model, open)
+    val visible = messageVisibleText(parsed)
+    val long = visible.length > 180 || visible.lineSequence().count { it.isNotBlank() } >= 5
+    var expanded by rememberSaveable(box, id, epoch) { mutableStateOf(false) }
+    when {
+        parts.loading && parsed.isEmpty() -> Text("…", style = MaterialTheme.typography.bodyMedium)
+        parts.error.isNotEmpty() && parsed.isEmpty() ->
+            Text(parts.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        parsed.isEmpty() -> Text(body.ifBlank { "（无正文）" }, style = MaterialTheme.typography.bodyMedium)
+        long && !expanded -> {
+            Text(
+                visible.ifBlank { "（无正文）" },
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            collapsedAttachments()
+        }
+        else -> ReadingBody(parsed, model, open)
+    }
+    // The detail page passes the timestamp as [footer] so it hugs the body; the
+    // fold toggle follows it rather than separating it from the text.
+    footer()
+    if (long) {
+        Text(
+            if (expanded) "收起" else "展开全文",
+            Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp)
+                .testTag("mail-preview-toggle-$box-$id"),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
 }
 
 @Composable
@@ -357,25 +440,71 @@ internal fun FlowMail(route: Route, model: ForumViewModel, open: (Route) -> Unit
     val epoch by model.sessionEpoch.collectAsState()
     val mail = resource.data as? JSONObject
     var deleting by remember { mutableStateOf(false) }
-    FlowPage {
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         FlowStatus(resource)
         FlowFeedback(action)
         if (mail != null) {
             val user = mail.flowObject("user")
             val author = user.flowText("id")
             val title = mail.flowText("title")
-            Text(title, style = MaterialTheme.typography.headlineSmall)
-            if (author.isNotBlank()) {
-                TextButton(onClick = { open(Route("profile", id = author)) }) { Text(user.flowUser()) }
-            }
-            FlowMessageBody(mail, model, open)
-            mail.flowObjects("attachment").flatMap { it.flowObjects("file") }.forEach { attachment ->
-                val url = attachment.flowText("url")
-                if (url.isNotBlank()) {
-                    FlowCard(attachment.flowText("name"), "查看附件") {
-                        open(Route("media", label = attachment.flowText("name"), id = url, target = "file"))
+            val stamp = mail.optLong("post_time").takeIf { it > 0L }?.let { readingDate(it.toString()) }.orEmpty()
+            // A single compact column keeps the subject tight above the body and
+            // the time tight underneath it, instead of FlowPage's section gaps.
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ReadingAvatar(
+                        user, model, size = 24.dp,
+                        open = if (author.isNotBlank()) ({ open(Route("profile", id = author)) }) else null,
+                    )
+                    if (author.isNotBlank()) {
+                        Text(
+                            user.flowUser(),
+                            Modifier.padding(start = 8.dp).clickable { open(Route("profile", id = author)) },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
+                Text(
+                    title.ifBlank { "无标题" },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val files = mail.flowObjects("attachment").flatMap { it.flowObjects("file") }
+                    .mapNotNull { file -> file.flowText("url").takeIf(String::isNotBlank)?.let { it to file } }
+                val collapsedAttachments: @Composable () -> Unit = {
+                    if (files.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            files.forEach { (url, file) ->
+                                FlowCard(file.flowText("name"), "查看附件") {
+                                    open(Route("media", label = file.flowText("name"), id = url, target = "file"))
+                                }
+                            }
+                        }
+                    }
+                }
+                FlowMessagePreview(
+                    mail, route.board, route.id, epoch, model, open, collapsedAttachments,
+                    footer = {
+                        if (stamp.isNotBlank()) {
+                            Text(
+                                stamp,
+                                Modifier.fillMaxWidth().padding(top = 1.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                            )
+                        }
+                    },
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (route.board == "inbox") {

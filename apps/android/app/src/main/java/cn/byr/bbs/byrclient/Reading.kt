@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,6 +60,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -157,6 +160,11 @@ internal class ReadingCache {
 
     fun get(epoch: Int, action: String, identity: String, request: String): JSONObject? =
         records[Key(epoch, action, identity, request)]
+
+    /** Drops every cached page of one list request, e.g. before a refresh. */
+    fun invalidate(epoch: Int, action: String, identity: String) {
+        records.keys.removeAll { it.epoch == epoch && it.action == action && it.identity == identity }
+    }
 
     fun put(epoch: Int, action: String, identity: String, request: String, data: JSONObject) {
         records[Key(epoch, action, identity, request)] = data
@@ -327,7 +335,17 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
     var mode by rememberSaveable(epoch) { mutableStateOf("ai") }
     var query by rememberSaveable(epoch) { mutableStateOf("") }
     var author by rememberSaveable(epoch) { mutableStateOf("") }
+    // The field holds what the user typed (a display name such as「谈天说地」
+    // or a canonical code such as Test). The article search only accepts the
+    // canonical board name, so `boardCode` is what actually gets sent.
     var board by rememberSaveable(epoch) { mutableStateOf("") }
+    var boardCode by rememberSaveable(epoch) { mutableStateOf("") }
+    var boardTitle by rememberSaveable(epoch) { mutableStateOf("") }
+    var boardResolvedFor by rememberSaveable(epoch) { mutableStateOf("") }
+    var boardCandidates by remember { mutableStateOf<List<ReadingBoardPick>>(emptyList()) }
+    var boardNotice by remember { mutableStateOf("") }
+    var resolvingBoard by remember { mutableStateOf(false) }
+    var boardJob by remember { mutableStateOf<Job?>(null) }
     var submitted by rememberSaveable(epoch) { mutableStateOf("") }
     var submittedAuthor by rememberSaveable(epoch) { mutableStateOf("") }
     var submittedBoard by rememberSaveable(epoch) { mutableStateOf("") }
@@ -342,7 +360,82 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
         identity = submitted + "\u0000" + submittedAuthor + "\u0000" + submittedBoard,
         enabled = mode == "all" && (submitted.isNotBlank() || submittedAuthor.isNotBlank()),
     )
-    val submit: () -> Unit = {
+    // Remember the last good resolution so the visible scope reads as a board
+    // name rather than the raw code, including after returning from a thread.
+    var submittedBoardTitle by rememberSaveable(epoch) { mutableStateOf("") }
+    fun startSearch(keyword: String, username: String, scopedBoard: String) {
+        if (submitted == keyword && submittedAuthor == username && submittedBoard == scopedBoard && page == 1) search.refresh()
+        submitted = keyword
+        submittedAuthor = username
+        submittedBoard = scopedBoard
+        page = 1
+    }
+    fun runSearch(keyword: String, username: String, scopedBoard: String) {
+        submittedBoardTitle = if (scopedBoard.isEmpty()) "" else boardTitle.ifBlank { scopedBoard }
+        startSearch(keyword, username, scopedBoard)
+    }
+    fun adoptBoard(pick: ReadingBoardPick) {
+        boardCode = pick.name
+        boardTitle = pick.title
+        boardResolvedFor = board.trim()
+        boardCandidates = emptyList()
+        boardNotice = ""
+    }
+    // Resolve what the user typed to canonical board codes through the shared
+    // board search. A newer lookup cancels the pending one, and a result is
+    // dropped if the account switched or the field changed meanwhile, so an
+    // old session can never rewrite the current scope.
+    var boardLookup by remember { mutableIntStateOf(0) }
+    fun resolveBoard(typed: String, done: (ReadingBoardResolution) -> Unit) {
+        val generation = ++boardLookup
+        resolvingBoard = true
+        boardJob?.cancel()
+        boardJob = scope.launch {
+            try {
+                val data = model.readData("SearchBoards", readingArgs("keyword" to typed))
+                if (model.sessionEpoch.value != epoch || generation != boardLookup || board.trim() != typed) return@launch
+                done(resolveReadingBoard(typed, data.readingArray("board")))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (model.sessionEpoch.value == epoch && generation == boardLookup && board.trim() == typed) {
+                    boardCandidates = emptyList()
+                    boardNotice = failure.message.orEmpty().ifBlank { "无法查询版面，请重试" }
+                }
+            } finally {
+                if (generation == boardLookup) resolvingBoard = false
+            }
+        }
+    }
+    // Preview the resolution while the reader types a display name: one
+    // debounced board search that shows the canonical code or the candidates.
+    // Submitting reuses the resolved code, so the scope shown is the scope
+    // that gets searched. A submit lookup is never cancelled by the preview.
+    LaunchedEffect(mode, board) {
+        if (mode != "all") return@LaunchedEffect
+        val typed = board.trim()
+        if (typed.isEmpty() || boardResolvedFor == typed || boardCandidates.isNotEmpty()) return@LaunchedEffect
+        delay(350)
+        if (resolvingBoard || board.trim() != typed || boardResolvedFor == typed || boardCandidates.isNotEmpty()) {
+            return@LaunchedEffect
+        }
+        resolveBoard(typed) { resolution ->
+            when (resolution.status) {
+                ReadingBoardStatus.Resolved -> resolution.board?.let { adoptBoard(it) }
+                ReadingBoardStatus.Ambiguous -> {
+                    boardCode = ""
+                    boardCandidates = resolution.matches
+                    boardNotice = "「$typed」匹配多个版面，请选择要搜索的版面"
+                }
+                ReadingBoardStatus.Missing -> {
+                    boardCode = ""
+                    boardCandidates = emptyList()
+                    boardNotice = "没有找到名为「$typed」的版面；请检查名称，或清空版面字段搜索全站"
+                }
+            }
+        }
+    }
+    val submit: () -> Unit = submit@{
         if (mode == "user" && query.isNotBlank() && !lookingUp) {
             focus.clearFocus()
             val identity = query.trim()
@@ -364,12 +457,32 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
             focus.clearFocus()
             val keyword = query.trim()
             val username = author.trim()
-            val scopedBoard = board.trim()
-            if (submitted == keyword && submittedAuthor == username && submittedBoard == scopedBoard && page == 1) search.refresh()
-            submitted = keyword
-            submittedAuthor = username
-            submittedBoard = scopedBoard
-            page = 1
+            val typed = board.trim()
+            // Clearing the field is the only way to widen the whole site;
+            // unresolved or ambiguous text must not silently become a global
+            // search, because the reader believes they scoped to a board.
+            when {
+                typed.isEmpty() -> runSearch(keyword, username, "")
+                boardCode.isNotBlank() && boardResolvedFor == typed ->
+                    runSearch(keyword, username, boardCode.trim())
+                else -> resolveBoard(typed) { resolution ->
+                    if (mode != "all" || board.trim() != typed) return@resolveBoard
+                    when (resolution.status) {
+                        ReadingBoardStatus.Resolved -> {
+                            resolution.board?.let { adoptBoard(it) }
+                            runSearch(keyword, username, resolution.board?.name.orEmpty())
+                        }
+                        ReadingBoardStatus.Ambiguous -> {
+                            boardCandidates = resolution.matches
+                            boardNotice = "「$typed」匹配多个版面，请选择要搜索的版面"
+                        }
+                        ReadingBoardStatus.Missing -> {
+                            boardCandidates = emptyList()
+                            boardNotice = "没有找到名为「$typed」的版面；请检查名称，或清空版面字段搜索全站"
+                        }
+                    }
+                }
+            }
         }
     }
     Column(Modifier.fillMaxSize().testTag("search-screen").padding(horizontal = 12.dp)) {
@@ -401,9 +514,15 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
                     query = ""
                     author = ""
                     board = ""
+                    boardCode = ""
+                    boardTitle = ""
+                    boardResolvedFor = ""
+                    boardCandidates = emptyList()
+                    boardNotice = ""
                     submitted = ""
                     submittedAuthor = ""
                     submittedBoard = ""
+                    submittedBoardTitle = ""
                     page = 1
                     lookupError = ""
                 }, modifier = Modifier.testTag("search-clear")) { Text("清空") }
@@ -418,11 +537,70 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("search-author"),
             )
             OutlinedTextField(
-                value = board, onValueChange = { board = it }, label = { Text("版面（可选，例如 Test）") }, singleLine = true,
+                value = board,
+                onValueChange = {
+                    board = it
+                    // A code resolved for other text must not survive an edit;
+                    // clearing it also lets the debounced preview re-resolve.
+                    if (it.trim() != boardResolvedFor) {
+                        boardCode = ""
+                        boardResolvedFor = ""
+                    }
+                    boardCandidates = emptyList()
+                    boardNotice = ""
+                },
+                label = { Text("版面（可选，如谈天说地或 Test）") },
+                singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { submit() }),
+                trailingIcon = if (board.isNotEmpty()) ({
+                    TextButton(onClick = {
+                        board = ""
+                        boardCode = ""
+                        boardTitle = ""
+                        boardResolvedFor = ""
+                        boardCandidates = emptyList()
+                        boardNotice = ""
+                    }, modifier = Modifier.testTag("search-board-clear")) { Text("清空") }
+                }) else null,
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("search-board"),
             )
+            // Show the scope that will actually be sent: the canonical code
+            // stays visible even when the reader typed a display name, and an
+            // empty scope is stated as the whole site rather than left blank.
+            val scopeText = when {
+                resolvingBoard -> "正在查找版面…"
+                boardCode.isNotBlank() && boardResolvedFor == board.trim() ->
+                    "搜索范围：" + (boardTitle.ifBlank { boardCode }) + "（" + boardCode + "）"
+                board.isBlank() -> "搜索范围：全站所有版面"
+                else -> "搜索范围：尚未确定"
+            }
+            Text(
+                scopeText,
+                Modifier.fillMaxWidth().padding(top = 2.dp).testTag("search-board-scope"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (boardCandidates.isNotEmpty()) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (candidate in boardCandidates) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { adoptBoard(candidate) },
+                            label = { Text(candidate.label) },
+                            modifier = Modifier.testTag("search-board-candidate-" + candidate.name),
+                        )
+                    }
+                }
+            }
+            if (boardNotice.isNotBlank()) {
+                Text(
+                    boardNotice,
+                    Modifier.fillMaxWidth().padding(top = 2.dp).testTag("search-board-notice"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
         Button(
             onClick = submit,
@@ -435,7 +613,11 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
         ) {
             Text(when (mode) {
                 "user" -> "查找人物"
-                "all" -> "开始全站搜索"
+                "all" -> when {
+                    board.isBlank() -> "开始全站搜索"
+                    boardCode.isNotBlank() && boardResolvedFor == board.trim() -> "在所选版面搜索"
+                    else -> "确定版面后搜索"
+                }
                 else -> "开始 AI 搜索"
             })
         }
@@ -448,6 +630,15 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
                 if (submitted.isBlank() && submittedAuthor.isBlank()) {
                     ReadingEmpty("输入关键词或作者开始搜索")
                 } else {
+                    // Keep the applied scope visible above the results so a
+                    // board-scoped search is never mistaken for a site-wide one.
+                    Text(
+                        if (submittedBoard.isBlank()) "范围：全站所有版面"
+                        else "范围：" + (submittedBoardTitle.ifBlank { submittedBoard }) + "（" + submittedBoard + "）",
+                        Modifier.fillMaxWidth().padding(top = 4.dp).testTag("search-scope"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     ReadingStatus(search, "search-retry")
                     val result = search.value
                     if (result != null) {
@@ -483,15 +674,22 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
 
 @Composable
 private fun ReadingHome(model: ForumViewModel, epoch: Int, open: (Route) -> Unit) {
-    // The home modules are peers: 今日十大 (default), 全部分区 and 收藏版面.
-    // Each gets its own saveable state provider so switching modules, changing
-    // the theme or opening a thread and coming back keeps its list position.
+    // The home modules are peers: 今日十大 (default), 时间线 and 收藏版面.
+    // 全部分区, 版面推荐 and 文章收藏 stay reachable from the overflow menu, and
+    // each module gets its own saveable state provider so switching modules,
+    // changing the theme or opening a thread and coming back keeps its list
+    // position.
     var module by rememberSaveable(epoch) { mutableStateOf("top") }
-    var topRefresh by remember(epoch) { mutableStateOf<(() -> Unit)?>(null) }
+    // Each module publishes its own refresh action under its module key, so
+    // the outgoing module's dispose can never clear the new module's action.
+    val refreshes = remember(epoch) { mutableStateMapOf<String, () -> Unit>() }
     val states = rememberSaveableStateHolder()
     // Owned by ReadingHome itself, so the position survives a trip to a thread
     // and back even while the feed is refetched and its LazyColumn is absent.
     val topListState = rememberLazyListState()
+    // The timeline module is a peer, so its own list keeps its position while
+    // the module is hidden or a thread is reading on top of the home page.
+    val timelineListState = rememberLazyListState()
     val savedTopViewport = remember(model, epoch) { model.readingCache.topTenViewport }
     // Capture the visible top row synchronously before navigation. The feed's
     // own snapshot after the transition can observe the new route instead.
@@ -516,7 +714,7 @@ private fun ReadingHome(model: ForumViewModel, epoch: Int, open: (Route) -> Unit
                 ) {
                     val modules = listOf(
                         Triple("top", if (compact) "十大" else "今日十大", "home-top"),
-                        Triple("sections", if (compact) "分区" else "全部分区", "all-sections"),
+                        Triple("timeline", "时间线", "home-timeline"),
                         Triple("favorites", if (compact) "收藏" else "收藏版面", "favorite-boards"),
                     )
                     for ((key, label, tag) in modules) {
@@ -528,16 +726,29 @@ private fun ReadingHome(model: ForumViewModel, epoch: Int, open: (Route) -> Unit
                         )
                     }
                 }
-                HomeMoreMenu(openFromHome, topRefresh)
+                HomeMoreMenu(openFromHome, refreshes[module])
             }
             states.SaveableStateProvider("$epoch/$module") {
+                // Bind each feed's refresh to a fixed module key, not to the
+                // current `module`: the outgoing feed's dispose runs after the
+                // switch, and must not remove the incoming module's action.
+                fun registerFor(key: String): (((() -> Unit)?) -> Unit) = { action ->
+                    if (action == null) refreshes.remove(key) else refreshes[key] = action
+                }
                 when (module) {
                     "favorites" -> ReadingFavorites(model, epoch, openFromHome)
-                    "sections" -> ReadingSections(model, epoch, "", openFromHome)
+                    // 时间线 renders the shared timeline feed in place; the
+                    // standalone route stays available from the menu below.
+                    "timeline" -> ReadingArticleFeed(
+                        Route("timeline", "时间线"), model, epoch, openFromHome,
+                        embedded = true,
+                        registerRefresh = registerFor("timeline"),
+                        listState = timelineListState,
+                    )
                     else -> ReadingArticleFeed(
                         Route("top", "今日十大"), model, epoch, openFromHome,
                         embedded = true,
-                        registerRefresh = { topRefresh = it },
+                        registerRefresh = registerFor("top"),
                         listState = topListState,
                         restoreViewport = savedTopViewport,
                     )
@@ -548,7 +759,7 @@ private fun ReadingHome(model: ForumViewModel, epoch: Int, open: (Route) -> Unit
 }
 
 @Composable
-private fun HomeMoreMenu(open: (Route) -> Unit, refreshTop: (() -> Unit)?) {
+private fun HomeMoreMenu(open: (Route) -> Unit, refresh: (() -> Unit)?) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { expanded = true }, modifier = Modifier.testTag("home-more")) {
@@ -556,9 +767,9 @@ private fun HomeMoreMenu(open: (Route) -> Unit, refreshTop: (() -> Unit)?) {
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
-                text = { Text("时间线") },
-                onClick = { expanded = false; open(Route("timeline", "时间线")) },
-                modifier = Modifier.testTag("home-timeline"),
+                text = { Text("全部分区") },
+                onClick = { expanded = false; open(Route("section", "全部分区")) },
+                modifier = Modifier.testTag("all-sections"),
             )
             DropdownMenuItem(
                 text = { Text("版面推荐") },
@@ -570,10 +781,10 @@ private fun HomeMoreMenu(open: (Route) -> Unit, refreshTop: (() -> Unit)?) {
                 onClick = { expanded = false; open(Route("collections", "文章收藏")) },
                 modifier = Modifier.testTag("home-collections"),
             )
-            if (refreshTop != null) {
+            if (refresh != null) {
                 DropdownMenuItem(
                     text = { Text("刷新") },
-                    onClick = { expanded = false; refreshTop() },
+                    onClick = { expanded = false; refresh() },
                     modifier = Modifier.testTag("home-refresh"),
                 )
             }
@@ -656,42 +867,85 @@ private fun ReadingBoard(
     selectedThread: String = "", split: Boolean = false,
     initialIndex: Int = 0, initialOffset: Int = 0,
 ) {
-    var page by rememberSaveable(route.board) { mutableIntStateOf(route.number.coerceAtLeast(1)) }
-    val board = readingLoad(model, epoch, "LoadBoard", readingArgs("name" to route.board, "page" to page, "size" to 30), identity = route.board)
+    // The first batch is the route's page; scrolling past the end appends the
+    // next contiguous page instead of replacing the list, so older topics stay
+    // reachable and the reading position survives a failed append.
+    val pages = readingPages(
+        model, epoch, "LoadBoard", identity = route.board,
+        initialPage = route.number.coerceAtLeast(1),
+        argsForPage = { page -> readingArgs("name" to route.board, "page" to page, "size" to 30) },
+        paginationOf = { value -> value.readingObject("pagination") },
+    )
+    val list = rememberLazyListState(initialIndex, initialOffset)
+    // A refresh reloads the first batch from the top once it succeeds; a failed
+    // one keeps the rows on screen and the current reading position.
+    var refreshRequested by remember { mutableStateOf(false) }
+    val doRefresh: () -> Unit = {
+        // ReadingPages ignores a refresh while a request is in flight; keep
+        // the scroll-to-top request in step with it so it never fires later.
+        if (!pages.loading && !pages.appending) {
+            refreshRequested = true
+            pages.refresh()
+        }
+    }
+    LaunchedEffect(refreshRequested, pages.loading) {
+        if (!refreshRequested || pages.loading) return@LaunchedEffect
+        if (pages.error.isEmpty() && pages.pages.isNotEmpty()) list.scrollToItem(0)
+        refreshRequested = false
+    }
+    // The app bar refresh belongs to this board only while its own Route is
+    // current; a wide-screen board pane beside a thread registers under a
+    // different route, so it cannot cover the thread's refresh.
+    ReadingToolbarRefresh(route, enabled = !pages.loading && !pages.appending, onRefresh = doRefresh)
     var pinnedOpen by rememberSaveable(route.board) { mutableStateOf(false) }
-    var favoriteOverride by remember(route.board, board.value) { mutableStateOf<Boolean?>(null) }
+    val first = pages.pages.firstOrNull()
+    var favoriteOverride by remember(route.board, first) { mutableStateOf<Boolean?>(null) }
     var changingFavorite by remember { mutableStateOf(false) }
     var favoriteError by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().testTag("board-screen")) {
-        ReadingStatus(board)
-        val value = board.value ?: return@Column
+        if (pages.loading) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("reading-loading"))
+        if (pages.error.isNotEmpty()) ReadingFailure(pages.error, "board-retry", doRefresh)
+        val value = first ?: return@Column
         val boardName = value.readingText("name").ifEmpty { route.board }
         val favorite = favoriteOverride ?: value.optBoolean("is_favorite")
-        val articles = value.readingArray("article")
-        val pagination = value.readingObject("pagination")
-        val loadedPage = pagination.optInt("page_current_count")
-        val list = rememberLazyListState(initialIndex, initialOffset)
+        // Appended pages can repeat a row that a later flush moved across the
+        // page boundary; the first occurrence wins so it is never listed twice.
+        val seen = HashSet<String>()
+        val articles = pages.pages.flatMap { it.readingArray("article") }
+            .filter { article ->
+                val identity = readingArticleIdentity(article, boardName)
+                // Rows without an id still render; only real duplicates from
+                // the page boundary are dropped.
+                identity.isEmpty() || seen.add(identity)
+            }
+        val loadedPage = value.readingObject("pagination").optInt("page_current_count")
+            .takeIf { page -> page > 0 } ?: route.number.coerceAtLeast(1)
         val openThread: (Route) -> Unit = { target ->
             if (target.id != selectedThread) {
-                // The split reader parses this as "board:<page>:<index>:<offset>";
-                // both the board list and its wide-screen sibling use it so the
-                // replacement thread keeps the list position.
-                val sourcePage = loadedPage.takeIf { it > 0 } ?: page
-                open(target.copy(target = "board:$sourcePage:${list.firstVisibleItemIndex}:${list.firstVisibleItemScrollOffset}"))
+                // The split reader parses this as "board:<page>:<index>:<offset>".
+                // The page is the one the list was opened at and the index
+                // counts its rows including the appended ones; ReadingPages
+                // reloads the cached consecutive pages on return, so the
+                // position survives appending and the original page meaning
+                // (diving straight into page N of a board) is kept.
+                open(target.copy(target = "board:$loadedPage:${list.firstVisibleItemIndex}:${list.firstVisibleItemScrollOffset}"))
             }
         }
-        var previousPage by rememberSaveable { mutableIntStateOf(0) }
-        LaunchedEffect(loadedPage) {
-            if (previousPage > 0 && previousPage != loadedPage) list.scrollToItem(0)
-            previousPage = loadedPage
-        }
-        LazyColumn(Modifier.weight(1f).testTag("board-list"), state = list) {
+        LazyColumn(
+            Modifier.weight(1f).testTag("board-list")
+                .loadReadingPageAtEnd(
+                    list,
+                    enabled = !pages.loading && !pages.appending && pages.appendError.isEmpty() && pages.hasMore,
+                    onMore = pages::loadMore,
+                ),
+            state = list,
+        ) {
             item {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                     Text(value.readingText("description").ifBlank { route.label.ifBlank { boardName } }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
-                        TextButton(onClick = board::refresh, enabled = !board.loading) { Text("刷新") }
+                        TextButton(onClick = doRefresh, enabled = !pages.loading) { Text("刷新") }
                         TextButton(
                             onClick = {
                                 changingFavorite = true
@@ -721,15 +975,25 @@ private fun ReadingBoard(
             }
             val (pinned, regular) = articles.partition { it.optBoolean("is_top") }
             if (pinned.isNotEmpty()) item {
-                ReadingRow(if (pinnedOpen) "收起置顶主题" else "查看置顶主题（${pinned.size}）", tag = "board-pinned") {
-                    pinnedOpen = !pinnedOpen
-                }
+                // The triangle and the trailing count state whether the group
+                // is open, so the row reads as an expand/collapse control.
+                ReadingRow(
+                    if (pinnedOpen) "▾ 收起置顶主题（${pinned.size}）" else "▸ 查看置顶主题（${pinned.size}）",
+                    tag = "board-pinned",
+                ) { pinnedOpen = !pinnedOpen }
             }
             if (pinnedOpen) itemsIndexed(pinned) { _, article -> ReadingArticleRow(article, boardName, selectedThread, openThread) }
             itemsIndexed(regular) { _, article -> ReadingArticleRow(article, boardName, selectedThread, openThread) }
             if (articles.isEmpty()) item { ReadingEmpty("暂无主题") }
+            if (pages.appending) item {
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp).testTag("board-appending"))
+            }
+            if (pages.appendError.isNotEmpty()) item {
+                // Append failures keep the loaded rows and the current scroll
+                // position; retrying resumes the next page in place.
+                ReadingFailure(pages.appendError, "board-append-retry", pages::retryAppend)
+            }
         }
-        ReadingPager(pagination, page, !board.loading) { page = it }
     }
 }
 
@@ -813,7 +1077,14 @@ private fun ReadingArticleFeed(
     }
     val scope = rememberCoroutineScope()
     var collectionError by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().testTag(if (embedded) "top-screen" else "${route.page}-screen")) {
+    // The embedded top module owns `top-screen` so the home regression that
+    // scrolls its rows keeps matching; the embedded timeline keeps the same
+    // screen tag its standalone route uses.
+    val screenTag = when {
+        route.page == "top" -> "top-screen"
+        else -> "${route.page}-screen"
+    }
+    Column(Modifier.fillMaxSize().testTag(screenTag)) {
         ReadingStatus(feed)
         if (collectionError.isNotEmpty()) ReadingFailure(collectionError, "collection-error")
         val value = feed.value ?: return@Column

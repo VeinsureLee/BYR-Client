@@ -3,12 +3,15 @@
 import argparse
 import base64
 from collections import Counter
+import io
 import json
+import math
 import re
 import struct
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 from urllib.parse import parse_qs, unquote, urlsplit
+import wave
 import zlib
 
 
@@ -19,6 +22,11 @@ OTHER_BOARD = "Other"
 TOPIC = "101"
 OTHER_TOPIC = "201"
 STATUS = {"status": "1"}
+FLOOR_IDS_START = 9001
+FLOOR_AUTHORS = ("author", "author-two")
+AUDIO_NAME = "话音测试.wav"
+AUDIO_UPLOAD = "audio-1.wav"
+AUDIO_PREFIX = "音频附件测试文本"
 
 
 def user(name):
@@ -67,6 +75,31 @@ def png():
 
 
 IMAGE = png()
+
+
+def wav_audio():
+    rate = 8000
+    samples = b"".join(
+        struct.pack("<h", int(12000 * math.sin(2 * math.pi * 440 * index / rate)))
+        for index in range(rate * 8)
+    )
+    output = io.BytesIO()
+    with wave.open(output, "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(rate)
+        stream.writeframes(samples)
+    return output.getvalue()
+
+
+def long_mail_content():
+    lines = ["这是离线测试信件"]
+    lines.extend(f"长私信正文第 {index} 段：离线验收内容" for index in range(1, 61))
+    lines.append("长私信结尾")
+    return "\n".join(lines)
+
+
+AUDIO = wav_audio()
 
 
 class Fixture:
@@ -127,6 +160,42 @@ class Fixture:
                     article(aid, group_id=aid, title=f"主题 {aid}", content=f"主题 {aid} 正文"),
                 )
             return 200, {"status": "1", "article_ids": list(self.posts)}
+        if path == "/__fixture/floors" and method == "POST":
+            count = max(1, min(int(query.get("count", "32")), 40))
+            for index in range(count):
+                aid = str(FLOOR_IDS_START + index)
+                author = FLOOR_AUTHORS[(index + 1) % 2]
+                self.posts[aid] = article(
+                    aid, group_id=TOPIC, position=index + 2,
+                    title=f"分页测试回帖 {index + 1}",
+                    content=f"分页测试回帖 {index + 1}",
+                    user=user(author), post_time=f"{1730000000 + index + 1}",
+                )
+            return 200, {"status": "1",
+                         "floor_ids": [str(FLOOR_IDS_START + index) for index in range(count)]}
+        if path == "/__fixture/audio" and method == "POST":
+            self.uploads[AUDIO_UPLOAD] = (AUDIO_NAME, AUDIO)
+            article_101 = self.posts[TOPIC]
+            if AUDIO_PREFIX not in article_101["content"]:
+                article_101["content"] = article_101["content"] + "\n" + AUDIO_PREFIX
+            article_101["attachment"] = [{'file': [{'name': AUDIO_NAME, 'url': '/uploads/' + AUDIO_UPLOAD, 'size': str(len(AUDIO))}]}]
+            article_101["has_attachment"] = True
+            return 200, {"status": "1", "url": "/uploads/" + AUDIO_UPLOAD}
+        if path == "/__fixture/long-mail" and method == "POST":
+            for account in ACCOUNTS:
+                mail = self.users[account]["mail"]["inbox"]["1"]
+                mail["content"] = long_mail_content()
+            return 200, {"status": "1"}
+        if path == "/__fixture/short-mail-media" and method == "POST":
+            # A one-line body whose only bulk is an image URL. The media marker
+            # alone must not count as "long": the mail is short and stays
+            # expanded, so no preview toggle should appear.
+            content = "短私信正文\n[img]/fixture.png?padding=" + "x" * 200 + "[/img]"
+            for account in ACCOUNTS:
+                mail = self.users[account]["mail"]["inbox"]["1"]
+                mail["content"] = content
+                mail["attachment"] = [{"file": [{"name": "短信附件.txt", "url": "/fixture.png"}]}]
+            return 200, {"status": "1"}
         if path == "/__fixture/fail" and method == "POST" and query.get("path", "").startswith("/open/"):
             self.failures[self.failure_key(query["path"], query)] += 1
             return 200, STATUS
@@ -365,7 +434,12 @@ class Handler(BaseHTTPRequestHandler):
                 status, result = self.fixture.dispatch(method, unquote(parsed.path), parse_pairs(parsed.query), form, body)
                 if isinstance(result, bytes):
                     data = result
-                    media = "image/png" if parsed.path == "/fixture.png" else "application/octet-stream"
+                    if parsed.path == "/fixture.png":
+                        media = "image/png"
+                    elif parsed.path.lower().endswith(".wav"):
+                        media = "audio/wav"
+                    else:
+                        media = "application/octet-stream"
                 else:
                     data = json.dumps(result, ensure_ascii=False).encode("utf-8")
                     media = "application/json; charset=utf-8"

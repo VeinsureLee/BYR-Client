@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -40,10 +42,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +71,26 @@ internal fun Context.readingCopy(label: String, text: String) {
 
 private data class FloorContentKey(val id: String, val body: String, val attachments: String)
 
+/**
+ * Floors of every loaded page, in reading order. A page repeats floors that
+ * were already fetched (the topic article, pinned posts, the last seen floor),
+ * so the real article id is the only stable identity; floors without an id
+ * cannot be de-duplicated and are kept as they arrive.
+ */
+private fun readingThreadFloors(pages: List<JSONObject>): List<JSONObject> {
+    val seen = HashSet<String>()
+    val floors = ArrayList<JSONObject>()
+    for (page in pages) {
+        val thread = page.optJSONObject("Thread") ?: continue
+        for (article in thread.readingArray("article")) {
+            val id = article.readingText("id")
+            if (id.isNotEmpty() && !seen.add(id)) continue
+            floors.add(article)
+        }
+    }
+    return floors
+}
+
 @Composable
 internal fun ReadingThread(
     route: Route, model: ForumViewModel, epoch: Int, open: (Route) -> Unit,
@@ -77,11 +99,11 @@ internal fun ReadingThread(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val username by model.username.collectAsState()
-    var page by rememberSaveable(route.board, route.id) { mutableIntStateOf(route.number.coerceAtLeast(1)) }
-    val result = readingLoad(
-        model, epoch, "ReadThread",
-        readingArgs("board" to route.board, "id" to route.id, "page" to page, "size" to 30),
-        identity = route.board + "/" + route.id,
+    val pages = readingPages(
+        model, epoch, "ReadThread", route.board + "/" + route.id,
+        initialPage = route.number.coerceAtLeast(1),
+        argsForPage = { readingArgs("board" to route.board, "id" to route.id, "page" to it, "size" to 30) },
+        paginationOf = { it.optJSONObject("Thread").readingObject("pagination") },
     )
     var refreshOnSuccess by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
@@ -90,11 +112,24 @@ internal fun ReadingThread(
     var feedback by remember { mutableStateOf("") }
     var actionError by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf<JSONObject?>(null) }
-    val replacements = remember(result.value) { mutableStateMapOf<String, JSONObject>() }
-    val deleted = remember(result.value) { mutableStateMapOf<String, Boolean>() }
-    var collectOverride by remember(result.value) { mutableStateOf<Boolean?>(null) }
-    val thread = result.value?.optJSONObject("Thread")
-    val board = result.value?.readingText("CanonicalBoard").orEmpty().ifBlank { route.board }
+    // Reactions return the whole updated floor, so they outlive a filter change
+    // or an append but reset when the reader opens another thread.
+    val replacements = remember(epoch, route.board, route.id) { mutableStateMapOf<String, JSONObject>() }
+    val deleted = remember(epoch, route.board, route.id) { mutableStateMapOf<String, Boolean>() }
+    var collectOverride by remember(epoch, route.board, route.id) { mutableStateOf<Boolean?>(null) }
+    // The author filter belongs to this thread: switching threads or accounts
+    // must not carry a filter (and its author label) along.
+    var authorFilterId by rememberSaveable(route.board, route.id, epoch) { mutableStateOf("") }
+    var authorFilterName by rememberSaveable(route.board, route.id, epoch) { mutableStateOf("") }
+    // Refresh/anchor bookkeeping lives above the loaded-thread branch so a
+    // transient empty list cannot drop the pending scroll intent.
+    var previousFirstPage by remember(route.board, route.id, epoch) { mutableStateOf<JSONObject?>(null) }
+    // The last applied author filter, so selecting one or clearing it moves the
+    // reader back to the list start exactly once.
+    var previousFilterId by remember(route.board, route.id, epoch) { mutableStateOf(authorFilterId) }
+    val firstPage = pages.pages.firstOrNull()
+    val thread = firstPage?.optJSONObject("Thread")
+    val board = firstPage?.readingText("CanonicalBoard").orEmpty().ifBlank { route.board }
     val title = thread?.readingText("title").orEmpty().ifBlank { route.label.ifBlank { "主题" } }
     val vote = readingLoad(
         model, epoch, "LoadVote", readingArgs("id" to route.id), identity = route.id, enabled = requestedExtras,
@@ -127,32 +162,88 @@ internal fun ReadingThread(
         }
     }
 
+    val reload: () -> Unit = {
+        refreshOnSuccess = true
+        pages.refresh()
+        if (requestedExtras) {
+            vote.refresh()
+            bet.refresh()
+        }
+    }
+    ReadingToolbarRefresh(route, enabled = !pages.loading && !pages.appending, onRefresh = reload)
+    // A failed refresh leaves the old first page in place; drop the pending
+    // "jump to top" intent so it cannot fire on a later successful answer.
+    LaunchedEffect(pages.error, pages.loading) {
+        if (pages.error.isNotEmpty() && !pages.loading) refreshOnSuccess = false
+    }
+
     Column(Modifier.fillMaxSize().testTag("thread-screen")) {
-        ReadingStatus(result, "thread-retry")
+        // The failure banner doubles as the retry entry for both the initial
+        // load and a refresh: loading floors stay on screen while it shows,
+        // and the reader's scroll position is untouched.
+        if (pages.loading && pages.pages.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("reading-loading"))
+        if (pages.error.isNotBlank()) ReadingFailure(pages.error, "thread-retry", pages::refresh)
         if (actionError.isNotEmpty()) ReadingFailure(actionError, "thread-action-error")
         if (feedback.isNotEmpty()) {
             Text(feedback, Modifier.padding(horizontal = 12.dp, vertical = 4.dp).testTag("thread-feedback"), color = MaterialTheme.colorScheme.primary)
         }
         if (thread != null) {
-            val articles = thread.readingArray("article").filterNot { deleted[it.readingText("id")] == true }
-            val pager = thread.readingObject("pagination")
-            val loadedPage = pager.optInt("page_current_count", page)
+            val floors = readingThreadFloors(pages.pages).filterNot { deleted[it.readingText("id")] == true }
+            val visibleFloors = if (authorFilterId.isEmpty()) {
+                floors.withIndex().map { it.index to it.value }
+            } else {
+                floors.withIndex()
+                    .filter { it.value.readingObject("user").readingText("id") == authorFilterId }
+                    .map { it.index to it.value }
+            }
             val list = rememberLazyListState()
-            val paragraphs = remember(epoch, route.board, route.id, loadedPage) { mutableStateMapOf<FloorContentKey, List<JSONObject>>() }
+            // Parsed bodies are keyed by content, so a filter change, an append
+            // or a refresh reuses every paragraph that is still on screen.
+            val paragraphs = remember(epoch, route.board, route.id) { mutableStateMapOf<FloorContentKey, List<JSONObject>>() }
+            // One audio slot per open thread. It survives list scrolling but
+            // dies with the thread or the account, so at most one floor plays.
+            val audio = remember(epoch, route.board, route.id) { ReadingAudioSession() }
+            DisposableEffect(audio) { onDispose { audio.stop() } }
             val collected = collectOverride ?: thread.optBoolean("collect")
-            var previousPage by rememberSaveable { mutableIntStateOf(0) }
-            var processedAnchor by rememberSaveable { mutableStateOf(false) }
+            var processedAnchor by rememberSaveable(route.board, route.id, epoch) { mutableStateOf(false) }
             val target = route.target.takeUnless { it.startsWith("board:") }.orEmpty().removePrefix("floor:")
-            LaunchedEffect(result.value) {
-                if (refreshOnSuccess || (previousPage > 0 && previousPage != loadedPage)) {
-                    list.scrollToItem(0)
-                    refreshOnSuccess = false
-                } else if (!processedAnchor && target.isNotEmpty()) {
-                    val index = articles.indexOfFirst { it.readingText("id") == target }
-                    if (index >= 0) list.scrollToItem(index + 1)
-                    processedAnchor = true
+            LaunchedEffect(firstPage, refreshOnSuccess, floors.size) {
+                val replaced = firstPage != null && firstPage !== previousFirstPage
+                if (replaced) {
+                    // A refresh answered with new data, so the local reaction
+                    // and collection overrides of the old response expired.
+                    if (previousFirstPage != null) {
+                        replacements.clear()
+                        collectOverride = null
+                    }
+                    previousFirstPage = firstPage
                 }
-                previousPage = loadedPage
+                when {
+                    // A successful refresh swapped the first page; a failed one
+                    // left it alone, so the reader keeps their position.
+                    refreshOnSuccess && replaced -> {
+                        list.scrollToItem(0)
+                        refreshOnSuccess = false
+                    }
+                    !processedAnchor && target.isNotEmpty() -> {
+                        val index = visibleFloors.indexOfFirst { it.second.readingText("id") == target }
+                        // The target floor may live on a page not loaded yet;
+                        // wait for it instead of giving up on the first page.
+                        if (index >= 0) {
+                            // Only the header precedes the floors.
+                            list.scrollToItem(index + 1)
+                            processedAnchor = true
+                        }
+                    }
+                }
+            }
+            LaunchedEffect(authorFilterId) {
+                // Selecting a filter starts at the top of the filtered list;
+                // clearing it returns to the header with the thread metadata.
+                if (authorFilterId != previousFilterId) {
+                    list.scrollToItem(0)
+                    previousFilterId = authorFilterId
+                }
             }
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
@@ -164,7 +255,7 @@ internal fun ReadingThread(
                 ) { Text(thread.readingText("board_description").ifBlank { board }) }
                 TextButton(
                     onClick = { open(Route("compose", title, board, route.id, "reply")) },
-                    enabled = !result.loading,
+                    enabled = !pages.loading,
                     modifier = Modifier.testTag("thread-reply"),
                 ) { Text("回复主题") }
                 TextButton(
@@ -189,20 +280,6 @@ internal fun ReadingThread(
                         modifier = Modifier.testTag("thread-more"),
                     ) { Text("更多") }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                        DropdownMenuItem(
-                            text = { Text("刷新主题") },
-                            enabled = !result.loading,
-                            onClick = {
-                                menuExpanded = false
-                                refreshOnSuccess = true
-                                result.refresh()
-                                if (requestedExtras) {
-                                    vote.refresh()
-                                    bet.refresh()
-                                }
-                            },
-                            modifier = Modifier.testTag("thread-refresh"),
-                        )
                         DropdownMenuItem(
                             text = { Text("复制链接") },
                             onClick = {
@@ -231,8 +308,35 @@ internal fun ReadingThread(
                     }
                 }
             }
+            // The active filter stays pinned above the list so 查看全部 remains
+            // reachable while the filtered history keeps loading.
+            if (authorFilterId.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "只看 ${authorFilterName.ifBlank { authorFilterId }} 的消息",
+                        Modifier.weight(1f).testTag("thread-author-filter-label"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = {
+                            authorFilterId = ""
+                            authorFilterName = ""
+                        },
+                        modifier = Modifier.testTag("thread-clear-author-filter"),
+                    ) { Text("查看全部") }
+                }
+            }
             LazyColumn(
-                Modifier.weight(1f).testTag("thread-articles"),
+                Modifier.weight(1f).testTag("thread-articles")
+                    .loadReadingPageAtEnd(
+                        list,
+                        pages.hasMore && !pages.loading && !pages.appending && pages.appendError.isBlank(),
+                        pages::loadMore,
+                    ),
                 state = list,
                 contentPadding = PaddingValues(bottom = 12.dp),
             ) {
@@ -246,19 +350,24 @@ internal fun ReadingThread(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        val warning = result.value?.readingText("HistoryWarning").orEmpty()
+                        val warning = firstPage?.readingText("HistoryWarning").orEmpty()
                         if (warning.isNotEmpty()) Text(warning, Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.error)
                     }
                     HorizontalDivider()
                 }
-                itemsIndexed(articles, key = { index, article -> article.readingText("id").ifBlank { "floor-$index" } }) { index, source ->
+                itemsIndexed(
+                    visibleFloors,
+                    key = { _, floor -> floor.second.readingText("id").ifBlank { "floor-${floor.first}" } },
+                ) { _, floor ->
+                    val index = floor.first
+                    val source = floor.second
                     val id = source.readingText("id")
                     val current = replacements[id] ?: source
                     val contentKey = FloorContentKey(id, current.optString("content"), current.optJSONArray("attachment")?.toString().orEmpty())
                     val authoredBy = current.readingObject("user").readingText("id")
                     val canManage = id.isNotBlank() && username.isNotBlank() &&
                         (authoredBy.equals(username, ignoreCase = true) || current.optBoolean("is_admin") || thread.optBoolean("is_admin"))
-                    val replyTarget = articles.firstOrNull { it.readingText("id") == current.readingText("reply_id") }
+                    val replyTarget = floors.firstOrNull { it.readingText("id") == current.readingText("reply_id") }
                     ReadingFloor(
                         current, index, replyTarget, model, paragraphs[contentKey], { paragraphs[contentKey] = it },
                         canManage, pendingAction.isEmpty(),
@@ -274,13 +383,31 @@ internal fun ReadingThread(
                             }
                         },
                         copied = { feedback = "已复制正文" },
+                        audio = audio,
+                        audioScope = id,
+                        author = if (id.isNotEmpty() && authoredBy.isNotEmpty() && !authoredBy.startsWith("IWhisper")) {
+                            { authorFilterId = authoredBy; authorFilterName = readingUser(current.readingObject("user")) }
+                        } else null,
                     )
                 }
-                if (articles.isEmpty()) item { ReadingEmpty("暂无楼层") }
-            }
-            ReadingPager(pager, page, !result.loading) {
-                page = it
-                refreshOnSuccess = false
+                if (visibleFloors.isEmpty()) item("empty") {
+                    // The list is short here, so the end-of-list gesture over
+                    // this message still fetches the remaining pages.
+                    ReadingEmpty(
+                        when {
+                            floors.isEmpty() -> "暂无楼层"
+                            pages.hasMore -> "本页没有该用户的楼层，可继续上拉加载"
+                            else -> "没有该用户的楼层"
+                        },
+                    )
+                }
+                // Appending happens below the last floor, so the reader can keep
+                // scrolling through the whole history without losing the filter.
+                if (pages.appending) item("append-loading") {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp).testTag("thread-append-loading"))
+                } else if (pages.appendError.isNotBlank()) item("append-error") {
+                    ReadingFailure(pages.appendError, "thread-append-retry", pages::retryAppend)
+                }
             }
         }
     }
@@ -325,6 +452,9 @@ private fun ReadingFloor(
     delete: () -> Unit,
     react: (Int) -> Unit,
     copied: () -> Unit,
+    audio: ReadingAudioSession? = null,
+    audioScope: String = "",
+    author: (() -> Unit)? = null,
 ) {
     val user = article.readingObject("user")
     val userId = user.readingText("id")
@@ -410,6 +540,15 @@ private fun ReadingFloor(
                             copied()
                         }
                     })
+                    // Anonymous floors expose a display-only IWhisper id, so they
+                    // cannot be filtered as a real author.
+                    if (author != null) {
+                        DropdownMenuItem(
+                            text = { Text("只看此人消息") },
+                            onClick = { actions = false; author.invoke() },
+                            modifier = Modifier.testTag("floor-only-author-$id"),
+                        )
+                    }
                     if (canManage) {
                         DropdownMenuItem(text = { Text("编辑") }, onClick = { actions = false; edit() })
                         DropdownMenuItem(text = { Text("删除") }, onClick = { actions = false; delete() }, modifier = Modifier.testTag("floor-delete-$id"))
@@ -419,12 +558,17 @@ private fun ReadingFloor(
         }
         if (pinned) {
             TextButton(onClick = { expanded = !expanded }, modifier = Modifier.testTag("floor-pin-toggle-$id")) {
-                Text(if (expanded) "收起置顶内容" else "展开置顶内容")
+                Icon(
+                    if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(if (expanded) "收起置顶内容" else "展开置顶内容", Modifier.padding(start = 4.dp))
             }
         }
         if (renderBody) {
             Box(Modifier.padding(top = 6.dp, bottom = 6.dp).testTag("floor-body-$id")) {
-                if (cached != null) ReadingBody(cached, model, open)
+                if (cached != null) ReadingBody(cached, model, open, audio, audioScope)
                 else if (parseFailed || content.isEmpty()) Text(content, style = MaterialTheme.typography.bodyLarge)
                 else LinearProgressIndicator(Modifier.fillMaxWidth())
             }

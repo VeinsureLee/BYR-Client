@@ -9,6 +9,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -53,15 +55,18 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -156,10 +161,23 @@ private val tabs = listOf(
     Tab(Route("messages", "消息"), Icons.Default.Email),
     Tab(Route("profile", "我的"), Icons.Default.Person),
 )
+
+/** Root destinations a horizontal swipe can page through, in bar order. */
+private val swipeTabs = tabs.filter { it.route.page != "compose" }
 private val readingPages = setOf(
     "search", "sections", "section", "board", "thread", "timeline", "favorites",
     "collections", "vote", "bet", "media", "top", "recommend",
 )
+
+/**
+ * A detail screen is pushed as the single `screen/{entry}` destination; the
+ * bottom-bar modules are separate destinations.
+ */
+private const val DetailRoute = "screen/{entry}"
+
+/** Pages with their own editing, playback, zoom or viewer gestures: they must
+ *  not turn a horizontal drag into a back/forward navigation. */
+private val swipeExcludedPages = setOf("compose", "mailCompose", "media", "login")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -167,6 +185,7 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
     val activity = androidx.activity.compose.LocalActivity.current ?: return
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
+    val foregroundEntryId = rememberUpdatedState(entry?.id)
     val destination = entry?.destination?.route
     val current = tabs.firstOrNull { it.route.page == destination }?.route
         ?: Route.decode(entry?.arguments?.getString("entry"))
@@ -180,16 +199,40 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
         lastBack = now
     }
     val back: () -> Unit = { nav.popBackStack() }
+
+    // Direction of the shift the next page plays: +1 enters from the right,
+    // -1 from the left, 0 appears in place. User events set the pending value
+    // themselves (a bottom-bar tap explicitly passes 0); a step with no event
+    // behind it is the system Back button leaving a detail page.
+    var pendingDirection by remember { mutableStateOf<Int?>(null) }
+    var previousEntryId by remember { mutableStateOf<String?>(entry?.id) }
+    var previousWasDetail by remember { mutableStateOf(destination == DetailRoute) }
+    val direction = remember(entry?.id) {
+        pendingDirection ?: when {
+            previousEntryId == null -> 0
+            previousWasDetail -> -1
+            else -> 0
+        }
+    }
+    SideEffect {
+        if (entry?.id != previousEntryId) {
+            pendingDirection = null
+            previousEntryId = entry?.id
+            previousWasDetail = destination == DetailRoute
+        }
+    }
+
     val open: (Route) -> Unit = { route ->
         val currentEntry = nav.currentBackStackEntry
         val currentRoute = Route.decode(currentEntry?.arguments?.getString("entry"))
         if (currentRoute == route) {
             // Re-tapping the same destination should not grow the back stack.
         } else if (route.page == "thread" && route.target.startsWith("board:") && currentRoute.page == "thread" &&
-            currentEntry?.destination?.route == "screen/{entry}"
+            currentEntry?.destination?.route == DetailRoute
         ) {
             // Wide-screen sibling selection replaces the open thread instead of
             // stacking a second reader; the board pane position lives in target.
+            pendingDirection = 1
             nav.navigate("screen/" + route.encode()) {
                 popUpTo(currentEntry.destination.id) { inclusive = true }
             }
@@ -197,70 +240,184 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
             // All detail screens share one destination, so launchSingleTop would
             // collapse a drill-down (for example conversation -> composer) into
             // one entry and make Back skip a level.
+            pendingDirection = 1
             nav.navigate("screen/" + route.encode())
         }
     }
-    Scaffold(
-        modifier = Modifier.fillMaxSize().imePadding(),
-        topBar = {
-            TopAppBar(
-                title = { Text(current.label.ifBlank { "BYR Client" }, maxLines = 1) },
-                navigationIcon = {
-                    if (!hasBottomBar) {
-                        IconButton(onClick = back, modifier = Modifier.testTag("back")) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                        }
-                    }
-                },
-            )
-        },
-        bottomBar = {
-            if (hasBottomBar && !keyboardVisible) {
-                NavigationBar {
-                    tabs.forEach { item ->
-                        NavigationBarItem(
-                            selected = item == tab,
-                            onClick = {
-                                if (item.route.page == "search") {
-                                    nav.popBackStack("home", inclusive = false, saveState = true)
-                                } else if (item.route.page == "compose") {
-                                    open(item.route)
-                                } else {
-                                    nav.navigate(item.route.page) {
-                                        popUpTo("home") { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            },
-                            icon = { Icon(item.icon, contentDescription = null) },
-                            label = { Text(item.route.label) },
-                            modifier = Modifier.testTag("tab-" + item.route.page),
-                        )
-                    }
+    // Bottom-bar taps and label swipes share one entry point. [shift] is the
+    // pages' travel direction; a tap passes 0 and keeps the old in-place swap.
+    val showTab: (Route, Int) -> Unit = { item, shift ->
+        val currentRoute = nav.currentBackStackEntry?.destination?.route
+        val changes = when {
+            item.page == "search" -> currentRoute != "home"
+            item.page == "compose" -> true
+            else -> currentRoute != item.page
+        }
+        if (changes) {
+            when {
+                item.page == "search" -> nav.popBackStack("home", inclusive = false, saveState = true)
+                item.page == "compose" -> open(item)
+                else -> nav.navigate(item.page) {
+                    popUpTo("home") { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
                 }
             }
-        },
-    ) { padding ->
-        NavHost(
-            navController = nav,
-            startDestination = "home",
-            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
-        ) {
-            composable("home") { ReadingScreen(tabs.first().route, model, open) }
-            composable("sections") { ReadingScreen(tabs[1].route, model, open) }
-            composable("messages") { FlowScreen(tabs[3].route, model, open, back) }
-            composable("profile") { FlowScreen(tabs[4].route, model, open, back) }
-            composable("screen/{entry}") { screen ->
-                val route = Route.decode(screen.arguments?.getString("entry"))
-                when (route.page) {
-                    "login" -> LoginScreen(model)
-                    in readingPages -> ReadingScreen(route, model, open)
-                    else -> FlowScreen(route, model, open, back)
+            // open() marks a detail push as entering from the right; a bar tap
+            // or label swipe replaces that with its own direction.
+            pendingDirection = shift
+        } else {
+            pendingDirection = null
+        }
+    }
+    val closeWithBackSwipe: () -> Unit = { pendingDirection = -1; back() }
+    val toolbar = remember { ReadingToolbarRegistry() }
+    // Only picture routes (neither an attachment nor an announced audio link)
+    // hide the app bar for the full-screen viewer; audio and attachment pages
+    // keep it so their title and back affordance stay.
+    val fullScreenMedia = current.page == "media" && current.target != "file" && current.target != "audio"
+    CompositionLocalProvider(LocalReadingToolbar provides toolbar) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize().imePadding(),
+            topBar = {
+                if (!fullScreenMedia) {
+                    TopAppBar(
+                        title = { Text(current.label.ifBlank { "BYR Client" }, maxLines = 1) },
+                        navigationIcon = {
+                            if (!hasBottomBar) {
+                                IconButton(onClick = back, modifier = Modifier.testTag("back")) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                                }
+                            }
+                        },
+                        actions = {
+                            // Look the action up by the route that is current
+                            // right now, so a wide-screen board pane cannot
+                            // answer for the thread beside it.
+                            val action = toolbar.actionFor(current)
+                            if (action != null) ReadingToolbarActionButton(action)
+                        },
+                    )
+                }
+            },
+            bottomBar = {
+                if (hasBottomBar && !keyboardVisible) {
+                    NavigationBar {
+                        tabs.forEach { item ->
+                            NavigationBarItem(
+                                selected = item == tab,
+                                onClick = { showTab(item.route, 0) },
+                                icon = { Icon(item.icon, contentDescription = null) },
+                                label = { Text(item.route.label) },
+                                modifier = Modifier.testTag("tab-" + item.route.page),
+                            )
+                        }
+                    }
+                }
+            },
+        ) { padding ->
+            // Root tabs page sideways; a detail page swallows the two inward
+            // swipes at its edges as the familiar back gesture. Both are off
+            // while the keyboard is up, and editor/viewer pages are untouchable.
+            val rootIndex = when (destination) {
+                "home" -> 0
+                "sections" -> 1
+                "messages" -> 2
+                "profile" -> 3
+                else -> -1
+            }
+            val swipeBack = destination == DetailRoute &&
+                current.page !in swipeExcludedPages && !keyboardVisible
+            val swipeForward: (() -> Unit)? =
+                if (!swipeBack && !keyboardVisible && rootIndex in 0 until swipeTabs.lastIndex) {
+                    { showTab(swipeTabs[rootIndex + 1].route, 1) }
+                } else {
+                    null
+                }
+            val swipeBackward: (() -> Unit)? =
+                if (!swipeBack && !keyboardVisible && rootIndex > 0) {
+                    { showTab(swipeTabs[rootIndex - 1].route, -1) }
+                } else {
+                    null
+                }
+            NavigationFrame(
+                entryId = entry?.id,
+                direction = direction,
+                modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+                    .forumHorizontalSwipe(
+                        entryId = entry?.id,
+                        edgeOnly = swipeBack,
+                        onLeft = if (swipeBack) closeWithBackSwipe else swipeForward,
+                        onRight = if (swipeBack) closeWithBackSwipe else swipeBackward,
+                    ),
+            ) {
+                NavHost(
+                    navController = nav,
+                    startDestination = "home",
+                    modifier = Modifier.fillMaxSize(),
+                    // Root modules swap in place instead of fading the whole frame;
+                    // the frame above shifts the newly revealed page instead.
+                    enterTransition = { EnterTransition.None },
+                    exitTransition = { ExitTransition.None },
+                    popEnterTransition = { EnterTransition.None },
+                    popExitTransition = { ExitTransition.None },
+                ) {
+                    composable("home") { screen ->
+                        ForegroundDestination(screen.id, foregroundEntryId) {
+                            ReadingScreen(tabs.first().route, model, open)
+                        }
+                    }
+                    composable("sections") { screen ->
+                        ForegroundDestination(screen.id, foregroundEntryId) {
+                            ReadingScreen(tabs[1].route, model, open)
+                        }
+                    }
+                    composable("messages") { screen ->
+                        ForegroundDestination(screen.id, foregroundEntryId) {
+                            FlowScreen(tabs[3].route, model, open, back)
+                        }
+                    }
+                    composable("profile") { screen ->
+                        ForegroundDestination(screen.id, foregroundEntryId) {
+                            FlowScreen(tabs[4].route, model, open, back)
+                        }
+                    }
+                    composable(DetailRoute) { screen ->
+                        val route = Route.decode(screen.arguments?.getString("entry"))
+                        ForegroundDestination(screen.id, foregroundEntryId) {
+                            when {
+                                route.page == "login" -> LoginScreen(model)
+                                // The picture viewer and sniffed audio scene own the
+                                // whole frame and paint their own return action.
+                                route.page in readingPages -> ReadingScreen(route, model, open)
+                                else -> FlowScreen(route, model, open, back)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+/**
+ * Keeps every destination composed (so its saveable state and scroll position
+ * survive) but lets only the entry on top of the back stack paint. During a
+ * tab swap the outgoing and incoming pages would otherwise draw the same frame
+ * while NavigationFrame shifts them.
+ */
+@Composable
+private fun ForegroundDestination(
+    id: String,
+    activeId: State<String?>,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        Modifier.fillMaxSize().drawWithContent {
+            val shown = activeId.value
+            if (shown == null || shown == id) drawContent()
+        },
+    ) { content() }
 }
 
 @Composable

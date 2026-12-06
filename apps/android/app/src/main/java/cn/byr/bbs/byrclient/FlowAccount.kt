@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
@@ -102,7 +103,20 @@ private fun FlowProfileDetails(user: JSONObject) {
     SelectionContainer {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             fields.filter { (_, value) -> value.isNotBlank() }.forEach { (label, value) ->
-                Text("$label  $value", style = MaterialTheme.typography.bodyMedium)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Start,
+                        modifier = Modifier.weight(0.4f),
+                    )
+                    Text(
+                        value,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(0.6f),
+                    )
+                }
             }
         }
     }
