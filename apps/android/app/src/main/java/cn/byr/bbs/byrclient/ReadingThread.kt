@@ -3,27 +3,38 @@ package cn.byr.bbs.byrclient
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -45,6 +56,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -294,6 +306,7 @@ internal fun ReadingThread(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReadingFloor(
     article: JSONObject,
@@ -344,28 +357,44 @@ private fun ReadingFloor(
         open(Route("profile", authorLabel, id = userId))
     }
     val canOpenProfile = userId.isNotBlank() && !userId.startsWith("IWhisper")
-    Column(Modifier.fillMaxWidth().testTag("floor-$id").padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            ReadingAvatar(user, model, if (canOpenProfile) openProfile else null)
-            Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                if (canOpenProfile) {
-                    TextButton(
-                        onClick = openProfile,
-                        contentPadding = PaddingValues(horizontal = 4.dp),
-                        modifier = Modifier.testTag("floor-author-$id"),
-                    ) { Text(authorLabel, fontWeight = FontWeight.SemiBold) }
-                } else {
-                    Text(authorLabel, fontWeight = FontWeight.SemiBold)
+    Column(Modifier.fillMaxWidth().testTag("floor-$id").padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                Modifier.weight(1f).heightIn(min = 48.dp)
+                    .let { if (canOpenProfile) it.clickable(onClick = openProfile) else it }
+                    .testTag("floor-author-$id"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ReadingAvatar(user, model, size = 36.dp, open = null)
+                Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                    Text(
+                        authorLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val cited = replyTarget?.let { " · 回复 #${it.optInt("position")} ${readingUser(it.readingObject("user"))}" }.orEmpty()
+                    val role = if (userId.isNotBlank() && userId == owner) " · 楼主" else ""
+                    Text(
+                        "#$position$role · ${readingDate(article.readingText("post_time"))}$cited",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                val cited = replyTarget?.let { " · 回复 #${it.optInt("position")} ${readingUser(it.readingObject("user"))}" }.orEmpty()
-                val role = if (userId.isNotBlank() && userId == owner) " · 楼主" else ""
-                Text(
-                    "#$position$role · ${readingDate(article.readingText("post_time"))}$cited",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
             Box {
-                TextButton(onClick = { actions = true }, modifier = Modifier.testTag("floor-more-$id")) { Text("更多") }
+                IconButton(
+                    onClick = { actions = true },
+                    modifier = Modifier.size(48.dp).testTag("floor-more-$id"),
+                ) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
+                }
                 DropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
                     DropdownMenuItem(text = { Text("复制正文") }, onClick = {
                         actions = false
@@ -394,7 +423,7 @@ private fun ReadingFloor(
             }
         }
         if (renderBody) {
-            Box(Modifier.padding(vertical = 8.dp).testTag("floor-body-$id")) {
+            Box(Modifier.padding(top = 6.dp, bottom = 6.dp).testTag("floor-body-$id")) {
                 if (cached != null) ReadingBody(cached, model, open)
                 else if (parseFailed || content.isEmpty()) Text(content, style = MaterialTheme.typography.bodyLarge)
                 else LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -402,25 +431,58 @@ private fun ReadingFloor(
         } else if (!visible) {
             TextButton(onClick = { visible = true }) { Text("展开已折叠楼层") }
         }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            FilterChip(
-                article.optBoolean("is_liked"), onClick = { react(0) }, enabled = ready && id.isNotEmpty() && !article.optBoolean("is_liked"),
-                label = { Text("赞 ${article.optInt("like_sum")}") },
-                modifier = Modifier.testTag("floor-like-$id"),
+            FloorAction(
+                text = "赞 ${article.optInt("like_sum")}",
+                enabled = ready && id.isNotEmpty() && !article.optBoolean("is_liked"),
+                selected = article.optBoolean("is_liked"),
+                tag = "floor-like-$id",
+                onClick = { react(0) },
             )
-            FilterChip(
-                article.optBoolean("is_votedown"), onClick = { react(1) }, enabled = ready && id.isNotEmpty() && !article.optBoolean("is_votedown"),
-                label = { Text("踩 ${article.optInt("votedown_sum")}") },
-                modifier = Modifier.testTag("floor-downvote-$id"),
+            FloorAction(
+                text = "踩 ${article.optInt("votedown_sum")}",
+                enabled = ready && id.isNotEmpty() && !article.optBoolean("is_votedown"),
+                selected = article.optBoolean("is_votedown"),
+                tag = "floor-downvote-$id",
+                onClick = { react(1) },
             )
-            TextButton(onClick = reply, enabled = id.isNotEmpty(), modifier = Modifier.testTag("floor-reply-$id")) { Text("回复此楼") }
+            FloorAction(
+                text = "回复",
+                enabled = id.isNotEmpty(),
+                selected = false,
+                tag = "floor-reply-$id",
+                onClick = reply,
+            )
         }
     }
     HorizontalDivider()
+}
+
+@Composable
+private fun FloorAction(
+    text: String,
+    enabled: Boolean,
+    selected: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag(tag),
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+        )
+    }
 }
 
 @Composable

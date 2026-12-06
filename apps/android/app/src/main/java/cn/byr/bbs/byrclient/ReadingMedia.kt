@@ -66,8 +66,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.CancellationException
@@ -98,13 +99,18 @@ private fun readingAsset(model: ForumViewModel, url: String, revision: Int = 0):
 }
 
 @Composable
-internal fun ReadingAvatar(user: JSONObject, model: ForumViewModel, open: (() -> Unit)?) {
+internal fun ReadingAvatar(
+    user: JSONObject,
+    model: ForumViewModel,
+    size: Dp = 48.dp,
+    open: (() -> Unit)?,
+) {
     val label = readingUser(user)
     val url = user.readingText("face_url").takeUnless { user.readingText("id").startsWith("IWhisper") }.orEmpty()
     val result = readingAsset(model, url)
     val modifier = if (open == null) Modifier else Modifier.clickable(onClick = open)
     Box(
-        modifier.size(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer),
+        modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer),
         contentAlignment = Alignment.Center,
     ) {
         val file = result.file

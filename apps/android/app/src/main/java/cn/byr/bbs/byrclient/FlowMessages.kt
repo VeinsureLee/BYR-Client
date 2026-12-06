@@ -1,18 +1,27 @@
 package cn.byr.bbs.byrclient
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -23,8 +32,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
@@ -47,72 +59,172 @@ internal fun FlowMessages(model: ForumViewModel, open: (Route) -> Unit) {
         "reply", "at" -> value.flowObjects("article")
         else -> value.flowObjects("mail")
     }
-    FlowPage {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("contacts" to "站内信", "reply" to "回复", "at" to "@ 我的").forEach { (key, label) ->
-                FilterChip(selected = tab == key || key == "contacts" && tab in setOf("inbox", "outbox"),
-                    onClick = { tab = key; page = 1 }, label = { Text(label) },
-                    modifier = Modifier.testTag("messages-$key"))
+    LazyColumn(Modifier.fillMaxSize().testTag("messages-list")) {
+        item("filters") {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf("contacts" to "站内信", "reply" to "回复", "at" to "@ 我的").forEach { (key, label) ->
+                    FilterChip(selected = tab == key || key == "contacts" && tab in setOf("inbox", "outbox"),
+                        onClick = { tab = key; page = 1 }, label = { Text(label) },
+                        modifier = Modifier.testTag("messages-$key"))
+                }
             }
         }
-        if (tab in setOf("contacts", "inbox", "outbox")) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { open(Route("mailCompose", target = "send")) }) { Text("写信") }
-                TextButton(onClick = { tab = "inbox"; page = 1 }) { Text("收件箱") }
-                TextButton(onClick = { tab = "outbox"; page = 1 }) { Text("发件箱") }
+        item("actions") {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (tab in setOf("contacts", "inbox", "outbox")) {
+                    TextButton(onClick = { open(Route("mailCompose", target = "send")) }) { Text("写信") }
+                    TextButton(onClick = { tab = "inbox"; page = 1 }) { Text("收件箱") }
+                    TextButton(onClick = { tab = "outbox"; page = 1 }) { Text("发件箱") }
+                } else {
+                    TextButton(
+                        onClick = {
+                            action.run {
+                                model.call("MarkAllRefersRead", flowArgs("kind" to tab, "generation" to epoch))
+                                resource.reload()
+                            }
+                        },
+                        enabled = !action.busy && !resource.loading,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) { Text("全部标为已读") }
+                }
             }
-        } else {
-            TextButton(
-                onClick = {
-                    action.run {
-                        model.call("MarkAllRefersRead", flowArgs("kind" to tab, "generation" to epoch))
-                        resource.reload()
-                    }
-                },
-                enabled = !action.busy && !resource.loading,
-            ) { Text("全部标为已读") }
         }
-        FlowStatus(resource, entries.isEmpty(), "暂无消息")
-        FlowFeedback(action)
+        item("status") {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                FlowStatus(resource, entries.isEmpty(), "暂无消息")
+                FlowFeedback(action)
+            }
+        }
         if (!resource.loading && resource.error.isEmpty()) {
-            entries.forEach { entry ->
-                when (tab) {
-                    "contacts" -> {
-                        val user = entry.flowObject("User")
-                        val username = user.flowText("id").ifBlank { user.flowUser() }
-                        FlowCard(user.flowUser(), entry.flowText("Preview"), "contact-$username") {
-                            if (username.isNotBlank()) open(Route("conversation", id = username, label = user.flowUser()))
-                        }
+            when (tab) {
+                "contacts" -> itemsIndexed(entries, key = { index, entry ->
+                    entry.flowObject("User").flowText("id").takeIf(String::isNotBlank)?.let { "contact-$it" }
+                        ?: "contact-$index"
+                }) { _, entry ->
+                    val user = entry.flowObject("User")
+                    val username = user.flowText("id").ifBlank { user.flowUser() }
+                    FlowMessageRow(
+                        title = user.flowUser(),
+                        preview = entry.flowText("Preview"),
+                        time = entry.optLong("Time"),
+                        tag = "contact-$username",
+                    ) {
+                        if (username.isNotBlank()) open(Route("conversation", id = username, label = user.flowUser()))
                     }
-                    "reply", "at" -> {
-                        val title = (if (entry.optBoolean("is_read")) "" else "未读 · ") + entry.flowText("title")
-                        FlowCard(title, entry.flowText("board_name"), "refer-${entry.flowText("index")}") {
-                            val board = entry.flowText("board_name")
-                            val article = entry.flowText("id")
-                            val thread = entry.flowText("group_id").ifBlank { article }
-                            if (board.isNotBlank() && thread.isNotBlank()) {
-                                action.run {
-                                    model.call(
-                                        "MarkReferRead",
-                                        flowArgs("kind" to tab, "index" to entry.flowText("index"), "generation" to epoch),
-                                    )
-                                    open(Route("thread", title, board, thread, article,
-                                        ((entry.optInt("pos") - 1) / 30 + 1).coerceAtLeast(1)))
-                                }
+                }
+                "reply", "at" -> itemsIndexed(entries, key = { index, entry ->
+                    entry.flowText("index").takeIf(String::isNotBlank)?.let { "refer-$tab-$it" } ?: "refer-$tab-$index"
+                }) { _, entry ->
+                    val title = entry.flowText("title")
+                    FlowMessageRow(
+                        title = title,
+                        preview = entry.flowText("board_name"),
+                        time = entry.optLong("time"),
+                        unread = !entry.optBoolean("is_read"),
+                        tag = "refer-${entry.flowText("index")}",
+                    ) {
+                        val board = entry.flowText("board_name")
+                        val article = entry.flowText("id")
+                        val thread = entry.flowText("group_id").ifBlank { article }
+                        if (board.isNotBlank() && thread.isNotBlank()) {
+                            action.run {
+                                model.call(
+                                    "MarkReferRead",
+                                    flowArgs("kind" to tab, "index" to entry.flowText("index"), "generation" to epoch),
+                                )
+                                open(Route("thread", title, board, thread, article,
+                                    ((entry.optInt("pos") - 1) / 30 + 1).coerceAtLeast(1)))
                             }
                         }
                     }
-                    else -> {
-                        val id = entry.flowText("index")
-                        FlowCard(entry.flowText("title"), entry.flowObject("user").flowUser(), "mail-$tab-$id") {
-                            if (id.isNotBlank()) open(Route("mail", board = tab, id = id))
-                        }
+                }
+                else -> itemsIndexed(entries, key = { index, entry ->
+                    entry.flowText("index").takeIf(String::isNotBlank)?.let { "mail-$tab-$it" } ?: "mail-$tab-$index"
+                }) { _, entry ->
+                    val id = entry.flowText("index")
+                    FlowMessageRow(
+                        title = entry.flowText("title").ifBlank { "无标题" },
+                        preview = entry.flowObject("user").flowUser(),
+                        time = entry.optLong("post_time"),
+                        unread = !entry.optBoolean("is_read", true),
+                        tag = "mail-$tab-$id",
+                    ) {
+                        if (id.isNotBlank()) open(Route("mail", board = tab, id = id))
                     }
                 }
             }
-            if (tab != "contacts") FlowPager(page, value.flowObject("pagination"), !action.busy) { page = it }
+            if (tab != "contacts") item("pager") {
+                FlowPager(page, value.flowObject("pagination"), !action.busy) { page = it }
+            }
         }
     }
+}
+
+/**
+ * Dense two-line list row: name/title with an optional time on the right, then
+ * a single-line preview. 48dp minimum height keeps the touch target while the
+ * divider replaces the previous full-width card.
+ */
+@Composable
+private fun FlowMessageRow(
+    title: String,
+    preview: String,
+    time: Long = 0L,
+    unread: Boolean = false,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    val stamp = if (time > 0L) readingDate(time.toString()) else ""
+    Column(
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp).testTag(tag).clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (unread) {
+                Text(
+                    "•",
+                    Modifier.padding(end = 6.dp),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Text(
+                title.ifBlank { "无标题" },
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (stamp.isNotBlank()) {
+                Text(
+                    stamp, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                )
+            }
+        }
+        if (preview.isNotBlank()) {
+            Text(
+                preview,
+                Modifier.padding(top = 2.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+    HorizontalDivider(Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable
@@ -121,34 +233,106 @@ internal fun FlowConversation(route: Route, model: ForumViewModel, open: (Route)
     val entries = resource.data.flowObjects()
     LazyColumn(
         Modifier.fillMaxSize().testTag("conversation-list"),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { open(Route("profile", id = route.id)) }) { Text(route.label.ifBlank { route.id }) }
-                Button(
+        item("header") {
+            Row(
+                Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = { open(Route("profile", id = route.id)) }, modifier = Modifier.weight(1f)) {
+                    Text(route.label.ifBlank { route.id }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                TextButton(
                     onClick = { open(Route("mailCompose", id = route.id, target = "send")) },
                     modifier = Modifier.testTag("conversation-send"),
                 ) { Text("发私信") }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
-        item { Column { FlowStatus(resource, entries.isEmpty(), "还没有会话消息") } }
-        items(entries.size) { index ->
-            val item = entries[index]
+        item("status") { Column { FlowStatus(resource, entries.isEmpty(), "还没有会话消息") } }
+        itemsIndexed(entries, key = { index, item ->
+            val mail = item.flowObject("Mail")
+            val box = mail.flowText("box_name").takeIf { it == "inbox" || it == "outbox" }
+                ?: if (item.optBoolean("Mine")) "outbox" else "inbox"
+            mail.flowText("index").takeIf(String::isNotBlank)?.let { "$box-$it" } ?: "message-$box-$index"
+        }) { _, item ->
             val mail = item.flowObject("Mail")
             val id = mail.flowText("index")
             val outgoing = item.optBoolean("Mine")
             val box = mail.flowText("box_name").takeIf { it == "inbox" || it == "outbox" } ?:
                 if (outgoing) "outbox" else "inbox"
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
-                    TextButton(
-                        onClick = { open(Route("mail", board = box, id = id)) },
-                        enabled = id.isNotBlank(),
-                        modifier = Modifier.testTag("conversation-mail-$box-$id"),
-                    ) { Text((if (outgoing) "我 · " else "") + mail.flowText("title")) }
-                    FlowMessageBody(mail, model, open)
+            FlowMessageBubble(
+                title = (if (outgoing) "我 · " else "") + mail.flowText("title"),
+                time = mail.optLong("post_time"),
+                outgoing = outgoing,
+                onOpen = if (id.isBlank()) null else ({ open(Route("mail", board = box, id = id)) }),
+                openTag = "conversation-mail-$box-$id",
+            ) { FlowMessageBody(mail, model, open) }
+        }
+    }
+}
+
+/**
+ * Chat bubble mirroring the reference client: mine on the right, theirs on the
+ * left, short content hugging its text, long content capped at 72% of the
+ * available width (440dp ceiling). The title row is the single-mail entry and
+ * the timestamp is secondary.
+ */
+@Composable
+private fun FlowMessageBubble(
+    title: String,
+    time: Long,
+    outgoing: Boolean,
+    onOpen: (() -> Unit)?,
+    openTag: String,
+    content: @Composable () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val bubbleWidth = (maxWidth * .72f).coerceAtMost(440.dp)
+        val container = if (outgoing) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surfaceVariant
+        val foreground = if (outgoing) MaterialTheme.colorScheme.onPrimaryContainer
+            else MaterialTheme.colorScheme.onSurface
+        Column(
+            Modifier.fillMaxWidth(),
+            horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
+        ) {
+            Surface(
+                color = container,
+                contentColor = foreground,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.widthIn(max = bubbleWidth),
+            ) {
+                Column(
+                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        Modifier.defaultMinSize(minHeight = 48.dp)
+                            .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier)
+                            .testTag(openTag),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            title.ifBlank { "无标题" },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = foreground.copy(alpha = .75f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    content()
+                    val stamp = if (time > 0L) readingDate(time.toString()) else ""
+                    if (stamp.isNotBlank()) {
+                        Text(
+                            stamp,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = foreground.copy(alpha = .7f),
+                        )
+                    }
                 }
             }
         }

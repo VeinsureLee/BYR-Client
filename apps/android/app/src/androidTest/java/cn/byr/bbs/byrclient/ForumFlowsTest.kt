@@ -3,6 +3,7 @@ package cn.byr.bbs.byrclient
 import android.os.Build
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -186,19 +187,36 @@ class ForumFlowsTest {
     @Test
     fun timelineTopTenAndCollectionsLoad() {
         loginFixture()
+        fixture("POST", "/__fixture/extra?count=8")
         device.onNodeWithTag("tab-sections").performClick()
+        // The default module is the top ten, so its rows and the widget request
+        // are visible without opening another entry.
         awaitTag("sections-screen")
-        device.onNodeWithText("时间线").performClick()
+        awaitTag("top-screen", 20_000)
+        awaitRequests("GET /open/widget/topten.json")
+        awaitTextContains("测试主题")
+
+        // Opening a scrolled-to top ten row and going back must restore the
+        // same reading position instead of jumping to the top of the widget.
+        device.onNodeWithTag("top-list").performScrollToNode(hasText("主题 109"))
+        device.onNodeWithTag("top-article-Test-109").performClick()
+        awaitTag("thread-title", 20_000)
+        device.onNodeWithTag("back").performClick()
+        awaitTag("top-article-Test-109", 20_000)
+        device.onNodeWithTag("top-article-Test-109").assertIsDisplayed()
+
+        device.onNodeWithTag("home-more").performClick()
+        awaitTag("home-timeline")
+        device.onNodeWithTag("home-timeline").performClick()
         awaitTag("timeline-screen", 20_000)
         awaitTextContains("测试主题")
         device.onNodeWithTag("back").performClick()
         awaitTag("sections-screen")
-        device.onNodeWithText("今日十大").performClick()
         awaitTag("top-screen", 20_000)
-        awaitTextContains("测试主题")
-        device.onNodeWithTag("back").performClick()
-        awaitTag("sections-screen")
-        device.onNodeWithText("文章收藏").performClick()
+
+        device.onNodeWithTag("home-more").performClick()
+        awaitTag("home-collections")
+        device.onNodeWithTag("home-collections").performClick()
         awaitTag("collections-screen", 20_000)
     }
 
@@ -584,7 +602,10 @@ class ForumFlowsTest {
         awaitTag("tab-sections")
         device.onNodeWithTag("tab-sections").performClick()
         awaitTag("sections-screen")
-        clickInPage("home-recommend")
+        // 版面推荐 moved into the home overflow menu next to 时间线 and 文章收藏.
+        device.onNodeWithTag("home-more").performClick()
+        awaitTag("home-recommend")
+        device.onNodeWithTag("home-recommend").performClick()
         awaitTag("recommend-screen", 20_000)
         awaitTextContains("测试主题")
     }

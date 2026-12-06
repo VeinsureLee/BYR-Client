@@ -9,19 +9,27 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -30,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -141,6 +150,11 @@ internal class ReadingCache {
     private data class Key(val epoch: Int, val action: String, val identity: String, val request: String)
     private val records = LinkedHashMap<Key, JSONObject>(24, .75f, true)
 
+    // Pending leave position of the embedded home "今日十大" feed. It is
+    // written once when the user opens a thread from the top module, then
+    // consumed by the restored feed so later navigation does not reset again.
+    var topTenViewport: Pair<Int, Int>? = null
+
     fun get(epoch: Int, action: String, identity: String, request: String): JSONObject? =
         records[Key(epoch, action, identity, request)]
 
@@ -149,7 +163,10 @@ internal class ReadingCache {
         while (records.size > 24) records.entries.iterator().run { next(); remove() }
     }
 
-    fun clear() = records.clear()
+    fun clear() {
+        records.clear()
+        topTenViewport = null
+    }
 }
 
 @Composable
@@ -244,6 +261,27 @@ internal fun readingThreadRoute(article: JSONObject, fallbackBoard: String = "")
     val id = article.readingText("group_id").ifEmpty { article.readingText("gid") }.ifEmpty { article.readingText("id") }
     if (id.isBlank() || board.isBlank()) return null
     return Route("thread", article.readingText("title"), board, id)
+}
+
+/**
+ * Identity for one feed row: the board plus the original article id. Widget
+ * feeds such as the top ten can return several floors of the same thread, so
+ * the thread/group id must not be used as a LazyColumn key.
+ */
+internal fun readingArticleIdentity(article: JSONObject, fallbackBoard: String = ""): String {
+    val board = article.readingText("board_name").ifEmpty { article.readingText("bname") }.ifEmpty { fallbackBoard }
+    val id = article.readingText("id").ifEmpty { article.readingText("article_id") }
+    return if (board.isBlank() || id.isBlank()) "" else "$board\u0000$id"
+}
+
+internal fun readingArticleKeys(articles: List<JSONObject>, fallbackBoard: String = ""): List<String> {
+    val seen = HashMap<String, Int>()
+    return articles.mapIndexed { index, article ->
+        val identity = readingArticleIdentity(article, fallbackBoard).ifEmpty { "rowAtIndex:$index" }
+        val repeat = seen[identity] ?: 0
+        seen[identity] = repeat + 1
+        if (repeat == 0) identity else "$identity#$repeat"
+    }
 }
 
 @Composable
@@ -445,21 +483,100 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
 
 @Composable
 private fun ReadingHome(model: ForumViewModel, epoch: Int, open: (Route) -> Unit) {
-    var showFavorites by rememberSaveable(epoch) { mutableStateOf(true) }
+    // The home modules are peers: 今日十大 (default), 全部分区 and 收藏版面.
+    // Each gets its own saveable state provider so switching modules, changing
+    // the theme or opening a thread and coming back keeps its list position.
+    var module by rememberSaveable(epoch) { mutableStateOf("top") }
+    var topRefresh by remember(epoch) { mutableStateOf<(() -> Unit)?>(null) }
     val states = rememberSaveableStateHolder()
-    Column(Modifier.fillMaxSize().testTag("sections-screen")) {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FilterChip(!showFavorites, { showFavorites = false }, { Text("全部分区") }, modifier = Modifier.testTag("all-sections"))
-            FilterChip(showFavorites, { showFavorites = true }, { Text("收藏版面") }, modifier = Modifier.testTag("favorite-boards"))
-            TextButton(onClick = { open(Route("timeline", "时间线")) }, modifier = Modifier.testTag("home-timeline")) { Text("时间线") }
-            TextButton(onClick = { open(Route("top", "今日十大")) }, modifier = Modifier.testTag("home-top")) { Text("今日十大") }
-            TextButton(onClick = { open(Route("recommend", "版面推荐")) }, modifier = Modifier.testTag("home-recommend")) { Text("版面推荐") }
+    // Owned by ReadingHome itself, so the position survives a trip to a thread
+    // and back even while the feed is refetched and its LazyColumn is absent.
+    val topListState = rememberLazyListState()
+    val savedTopViewport = remember(model, epoch) { model.readingCache.topTenViewport }
+    // Capture the visible top row synchronously before navigation. The feed's
+    // own snapshot after the transition can observe the new route instead.
+    val openFromHome: (Route) -> Unit = { route ->
+        if (module == "top") {
+            model.readingCache.topTenViewport =
+                topListState.firstVisibleItemIndex to topListState.firstVisibleItemScrollOffset
         }
-        states.SaveableStateProvider(if (showFavorites) "favorites" else "sections") {
-            if (showFavorites) ReadingFavorites(model, epoch, open) else ReadingSections(model, epoch, "", open)
+        open(route)
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().testTag("sections-screen")) {
+        val compact = maxWidth < 360.dp
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val modules = listOf(
+                        Triple("top", if (compact) "十大" else "今日十大", "home-top"),
+                        Triple("sections", if (compact) "分区" else "全部分区", "all-sections"),
+                        Triple("favorites", if (compact) "收藏" else "收藏版面", "favorite-boards"),
+                    )
+                    for ((key, label, tag) in modules) {
+                        FilterChip(
+                            selected = module == key,
+                            onClick = { module = key },
+                            label = { Text(label, maxLines = 1) },
+                            modifier = Modifier.testTag(tag),
+                        )
+                    }
+                }
+                HomeMoreMenu(openFromHome, topRefresh)
+            }
+            states.SaveableStateProvider("$epoch/$module") {
+                when (module) {
+                    "favorites" -> ReadingFavorites(model, epoch, openFromHome)
+                    "sections" -> ReadingSections(model, epoch, "", openFromHome)
+                    else -> ReadingArticleFeed(
+                        Route("top", "今日十大"), model, epoch, openFromHome,
+                        embedded = true,
+                        registerRefresh = { topRefresh = it },
+                        listState = topListState,
+                        restoreViewport = savedTopViewport,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeMoreMenu(open: (Route) -> Unit, refreshTop: (() -> Unit)?) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }, modifier = Modifier.testTag("home-more")) {
+            Icon(Icons.Default.MoreVert, contentDescription = "更多入口")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("时间线") },
+                onClick = { expanded = false; open(Route("timeline", "时间线")) },
+                modifier = Modifier.testTag("home-timeline"),
+            )
+            DropdownMenuItem(
+                text = { Text("版面推荐") },
+                onClick = { expanded = false; open(Route("recommend", "版面推荐")) },
+                modifier = Modifier.testTag("home-recommend"),
+            )
+            DropdownMenuItem(
+                text = { Text("文章收藏") },
+                onClick = { expanded = false; open(Route("collections", "文章收藏")) },
+                modifier = Modifier.testTag("home-collections"),
+            )
+            if (refreshTop != null) {
+                DropdownMenuItem(
+                    text = { Text("刷新") },
+                    onClick = { expanded = false; refreshTop() },
+                    modifier = Modifier.testTag("home-refresh"),
+                )
+            }
         }
     }
 }
@@ -616,8 +733,70 @@ private fun ReadingBoard(
     }
 }
 
+/**
+ * Row used by the 今日十大 module: a 1–2 line title plus one metadata line,
+ * 12–16dp horizontal padding, ~8dp vertical padding and a 48dp minimum touch
+ * target. The reply count is a light trailing label instead of being mixed
+ * into the metadata sentence.
+ */
 @Composable
-private fun ReadingArticleFeed(route: Route, model: ForumViewModel, epoch: Int, open: (Route) -> Unit) {
+private fun ReadingTopRow(article: JSONObject, fallbackBoard: String, open: (Route) -> Unit) {
+    val route = readingThreadRoute(article, fallbackBoard) ?: return
+    val board = article.readingText("board_name").ifEmpty { article.readingText("bname") }.ifEmpty { route.board }
+    val meta = listOf(
+        board,
+        readingUser(article.readingObject("user")),
+        readingDate(article.readingText("post_time").ifEmpty { article.readingText("postTime") }),
+    ).filter(String::isNotBlank).joinToString(" · ")
+    val replies = article.optInt("reply_count", article.optInt("num"))
+    Row(
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+            .testTag("top-article-${readingArticleIdentity(article, fallbackBoard).replace('\u0000', '-')}")
+            .clickable { open(route) }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                route.label.ifBlank { "未命名主题" },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (meta.isNotBlank()) {
+                Text(
+                    meta,
+                    Modifier.padding(top = 2.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Text(
+            "$replies 回复",
+            Modifier.padding(start = 12.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+    HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+@Composable
+private fun ReadingArticleFeed(
+    route: Route,
+    model: ForumViewModel,
+    epoch: Int,
+    open: (Route) -> Unit,
+    embedded: Boolean = false,
+    registerRefresh: (((() -> Unit)?) -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState(),
+    restoreViewport: Pair<Int, Int>? = null,
+) {
     var page by rememberSaveable(route.page) { mutableIntStateOf(route.number.coerceAtLeast(1)) }
     val operation = when (route.page) {
         "timeline" -> "LoadTimeline"
@@ -626,39 +805,67 @@ private fun ReadingArticleFeed(route: Route, model: ForumViewModel, epoch: Int, 
         else -> "LoadTopTen"
     }
     val feed = readingLoad(model, epoch, operation, readingArgs("page" to page, "size" to 30))
+    // The embedded top module hands its refresh to the home menu, so the
+    // toolbar only shows a refresh action on standalone feed screens.
+    DisposableEffect(feed, embedded) {
+        if (embedded) registerRefresh?.invoke(feed::refresh)
+        onDispose { if (embedded) registerRefresh?.invoke(null) }
+    }
     val scope = rememberCoroutineScope()
     var collectionError by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().testTag("${route.page}-screen")) {
+    Column(Modifier.fillMaxSize().testTag(if (embedded) "top-screen" else "${route.page}-screen")) {
         ReadingStatus(feed)
         if (collectionError.isNotEmpty()) ReadingFailure(collectionError, "collection-error")
         val value = feed.value ?: return@Column
         val articles = value.readingArray("article")
         val ordered = if (route.page == "timeline") articles.sortedByDescending { it.readingText("post_time").toLongOrNull() ?: 0L } else articles
+        // Widget feeds such as the top ten may return several floors of the
+        // same thread; key on board + original article id so keys stay unique.
+        val keys = readingArticleKeys(ordered)
         val pager = value.readingObject("pagination")
-        val list = rememberLazyListState()
         var previousPage by rememberSaveable { mutableIntStateOf(0) }
         val loadedPage = pager.optInt("page_current_count")
         LaunchedEffect(loadedPage) {
-            if (previousPage > 0 && previousPage != loadedPage) list.scrollToItem(0)
+            if (previousPage > 0 && previousPage != loadedPage) listState.scrollToItem(0)
             previousPage = loadedPage
         }
-        TextButton(onClick = feed::refresh, enabled = !feed.loading, modifier = Modifier.align(Alignment.End).padding(horizontal = 8.dp)) {
-            Text("刷新")
+        // Restore the pending leave position once the feed has data, then
+        // consume it so a later module switch does not reset the list again.
+        LaunchedEffect(listState, restoreViewport, ordered.isNotEmpty()) {
+            if (!embedded || ordered.isEmpty()) return@LaunchedEffect
+            val saved = restoreViewport ?: return@LaunchedEffect
+            if (model.readingCache.topTenViewport != saved) return@LaunchedEffect
+            listState.scrollToItem(saved.first.coerceIn(0, ordered.lastIndex), saved.second)
+            if (model.readingCache.topTenViewport == saved) model.readingCache.topTenViewport = null
         }
-        LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(bottom = 8.dp)) {
+        if (!embedded) {
+            TextButton(onClick = feed::refresh, enabled = !feed.loading, modifier = Modifier.align(Alignment.End).padding(horizontal = 8.dp)) {
+                Text("刷新")
+            }
+        }
+        val listModifier = if (route.page == "top") Modifier.weight(1f).testTag("top-list") else Modifier.weight(1f)
+        LazyColumn(
+            listModifier,
+            state = listState,
+            contentPadding = PaddingValues(bottom = 8.dp),
+        ) {
             if (ordered.isEmpty()) item { ReadingEmpty("暂无主题") }
-            itemsIndexed(ordered) { _, article ->
-                ReadingArticleRow(article) { thread ->
-                    if (route.page != "collections") open(thread)
-                    else scope.launch {
-                        collectionError = ""
-                        try {
-                            model.call("RememberCollection", readingArgs("board" to thread.board, "id" to thread.id))
-                            open(thread)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            collectionError = failure.message.orEmpty().ifBlank { "无法打开收藏" }
+            itemsIndexed(ordered, key = { index, _ -> keys[index] }) { index, article ->
+                if (route.page == "top") {
+                    ReadingTopRow(article, "", open)
+                } else {
+                    ReadingArticleRow(article) { thread ->
+                        if (route.page != "collections") open(thread)
+                        else scope.launch {
+                            collectionError = ""
+                            try {
+                                model.call("RememberCollection", readingArgs("board" to thread.board, "id" to thread.id))
+                                open(thread)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                collectionError = failure.message.orEmpty().ifBlank { "无法打开收藏" }
+                            }
                         }
                     }
                 }
