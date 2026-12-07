@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -1077,25 +1078,44 @@ private fun ReadingArticleFeed(
         argsForPage = { page -> readingArgs("page" to page, "size" to 30) },
         paginationOf = { value -> value.readingObject("pagination") },
     )
-    // The embedded top module hands its refresh to the home menu, so the
-    // toolbar only shows a refresh action on standalone feed screens.
-    DisposableEffect(pages, embedded) {
-        if (embedded) registerRefresh?.invoke(pages::refresh)
-        onDispose { if (embedded) registerRefresh?.invoke(null) }
-    }
-    // A feed is a digest rather than a reading position, so showing it asks the
-    // server again: restored pages stay on screen while the answer arrives, and
-    // this refresh does not scroll. Only the explicit refresh button returns to
-    // the top. Boards keep the opposite rule and trust their cached pages.
-    LaunchedEffect(pages) { pages.refresh() }
-    // A successful refresh returns to the first page at the top; a failed one
-    // keeps the loaded rows and the reader's position.
+    // A feed is a digest rather than a reading position, so showing it again
+    // asks the server again. Only the first page is re-read
+    // ([ReadingPages.reload]); the appended pages stay in place, so a list the
+    // reader had scrolled past the end of keeps its extent and its position
+    // instead of collapsing back to the first batch — returning from a thread
+    // used to clamp the list back to the first page. A list that starts empty
+    // is already being fetched by [readingPages], so only a restored one is
+    // re-read here.
+    //
+    // The first page is where new replies land, so rows can move down while the
+    // reader is away. The top row is captured by its stable key before the
+    // reload and put back afterwards; a row that was deleted leaves the list
+    // where the answer put it. The third field stamps the revision at capture
+    // time, so an answer from an earlier request cannot consume the anchor.
+    var pendingAnchor by remember(listState) { mutableStateOf<Triple<String, Int, Int>?>(null) }
+    // A successful explicit refresh returns to the first page at the top; a
+    // failed one keeps the loaded rows and the reader's position.
     var refreshRequested by remember { mutableStateOf(false) }
     val doRefresh: () -> Unit = {
-        if (!pages.loading && !pages.appending) {
+        // The silent reload leaves loading/appending false, so the guard uses
+        // busy: an explicit refresh pressed into an in-flight request would be
+        // dropped by [ReadingPages] and would look like a dead button.
+        if (!pages.busy) {
+            // The explicit refresh owns the destination: it drops the appended
+            // pages and starts over at the top, so no silent anchor may fight it.
+            pendingAnchor = null
             refreshRequested = true
             pages.refresh()
         }
+    }
+    // Both the standalone button and the embedded home menu run the same
+    // explicit refresh, so both drop the appended pages and return to the top.
+    // The registry callback is stable, so the effect below is not re-registered
+    // on every recomposition.
+    val latestRefresh = rememberUpdatedState(doRefresh)
+    DisposableEffect(pages, embedded) {
+        if (embedded) registerRefresh?.invoke({ latestRefresh.value() })
+        onDispose { if (embedded) registerRefresh?.invoke(null) }
     }
     LaunchedEffect(refreshRequested, pages.loading) {
         if (!refreshRequested || pages.loading) return@LaunchedEffect
@@ -1125,6 +1145,40 @@ private fun ReadingArticleFeed(
         // Widget feeds such as the top ten may return several floors of the
         // same thread; key on board + original article id so keys stay unique.
         val keys = readingArticleKeys(ordered)
+        // A restored list is already on screen from cache, so ask for its first
+        // page only after the visible row is known. That ordering lets the very
+        // first frame carry an anchor even when the reload answers immediately.
+        // A leave position saved by the home top module is the intended target
+        // even if the list has not applied it yet, so it anchors instead.
+        LaunchedEffect(pages) {
+            if (!pages.wasRestored) return@LaunchedEffect
+            val saved = restoreViewport?.takeIf { embedded && model.readingCache.topTenViewport == it }
+            // An empty answer has no row to hold onto; coerceIn would also
+            // throw on an empty key list.
+            val captured = when {
+                keys.isEmpty() -> null
+                saved != null -> keys.getOrNull(saved.first.coerceIn(0, keys.lastIndex))
+                    ?.let { it to saved.second }
+                else -> keys.getOrNull(listState.firstVisibleItemIndex)
+                    ?.let { it to listState.firstVisibleItemScrollOffset }
+            }
+            // Stamp the revision before the request, so the effect below ignores
+            // its own first run (no answer yet) and acts only on this response.
+            // If the silent reload is dropped, there is no answer to wait for.
+            val stamp = pages.revision
+            if (pages.reload()) {
+                pendingAnchor = captured?.let { (key, offset) -> Triple(key, offset, stamp) }
+            }
+        }
+        LaunchedEffect(pages.revision) {
+            val anchor = pendingAnchor ?: return@LaunchedEffect
+            if (pages.revision == anchor.third) return@LaunchedEffect
+            pendingAnchor = null
+            val index = keys.indexOf(anchor.first)
+            if (index >= 0 && index != listState.firstVisibleItemIndex) {
+                listState.scrollToItem(index, anchor.second)
+            }
+        }
         // Restore the pending leave position once the feed has data, then
         // consume it so a later module switch does not reset the list again.
         LaunchedEffect(listState, restoreViewport, ordered.isNotEmpty()) {
@@ -1137,7 +1191,9 @@ private fun ReadingArticleFeed(
         if (!embedded) {
             TextButton(
                 onClick = doRefresh,
-                enabled = !pages.loading && !pages.appending,
+                // busy also covers the silent reload, which leaves loading and
+                // appending false; a refresh pressed then would be dropped.
+                enabled = !pages.busy,
                 modifier = Modifier.align(Alignment.End).padding(horizontal = 8.dp),
             ) { Text("刷新") }
         }

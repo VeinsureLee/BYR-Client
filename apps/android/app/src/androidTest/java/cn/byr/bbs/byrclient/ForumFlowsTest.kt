@@ -370,6 +370,66 @@ class ForumFlowsTest {
     }
 
     @Test
+    fun timelineKeepsItsAppendedPageAndPositionAfterOpeningAThread() {
+        loginFixture()
+        // 42 rows = a full first page plus an appended second page.
+        fixture("POST", "/__fixture/extra?count=40")
+        device.onNodeWithTag("tab-sections").performClick()
+        awaitTab("sections")
+        device.onNodeWithTag("home-timeline").performClick()
+        awaitRequests("GET /open/favorpost.json")
+        awaitTab("sections")
+        awaitTag("timeline-list", 20_000)
+        // Pull the appended page in, then park on its last row. Index 41 is
+        // 主题 141: the two seeded topics come first, then 主题 102…141.
+        val before = requestCount("GET /open/favorpost.json")
+        var pulls = 0
+        while (requestCount("GET /open/favorpost.json") == before && pulls < 8) {
+            device.onNodeWithTag("timeline-list").performTouchInput { swipeUp() }
+            device.waitForIdle()
+            pulls++
+        }
+        check(requestCount("GET /open/favorpost.json") > before) {
+            "scrolling to the end of the timeline did not request the next page"
+        }
+        device.waitUntil(timeoutMillis = 20_000) {
+            runCatching { device.onNodeWithTag("timeline-list").performScrollToIndex(41) }.isSuccess
+        }
+        awaitTag("article-141", 20_000)
+        device.onNodeWithTag("article-141").assertIsDisplayed()
+        // The row at the top of the viewport is what the reader will come back
+        // to; remember it so the assertion does not depend on row heights.
+        val leaveRow = firstVisibleArticle(requestCount("GET /open/favorpost.json"))
+        device.onNodeWithTag("article-141").performClick()
+        awaitTag("thread-title", 20_000)
+        device.onNodeWithTag("thread-title").assertTextContains("主题 141")
+
+        val reloads = requestCount("GET /open/favorpost.json")
+        device.onNodeWithTag("back").performClick()
+        awaitTab("sections")
+        // Coming back re-reads the first page silently, but the appended rows
+        // and the position must survive it: dropping the list back to its first
+        // batch used to clamp the reader to the end of those 30 rows.
+        device.waitUntil(timeoutMillis = 20_000) { requestCount("GET /open/favorpost.json") > reloads }
+        awaitTag("article-$leaveRow", 20_000)
+        device.onNodeWithTag("article-$leaveRow").assertIsDisplayed()
+        check(!hasTag("article-101")) { "the timeline came back at its first page instead of the leave position" }
+        check(!hasTag("page-next")) { "the timeline still shows a page pager" }
+    }
+
+    /** The article row at the top of the visible timeline, as an id suffix. */
+    private fun firstVisibleArticle(marker: Int): String =
+        device.onAllNodes(
+            androidx.compose.ui.test.SemanticsMatcher("is a timeline row") { node ->
+                node.config.getOrElse(SemanticsProperties.TestTag) { "" }.startsWith("article-")
+            },
+        ).fetchSemanticsNodes(atLeastOneRootRequired = false)
+            .minByOrNull { it.boundsInRoot.top }
+            ?.config?.getOrElse(SemanticsProperties.TestTag) { "" }
+            ?.removePrefix("article-")
+            ?: error("no article row is visible to anchor the return (marker $marker)")
+
+    @Test
     fun repliesToAndDeletesAMail() {
         loginFixture()
         device.onNodeWithTag("tab-messages").performClick()

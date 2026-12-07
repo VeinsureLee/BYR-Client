@@ -4,6 +4,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +29,14 @@ import org.json.JSONObject
  * caller's [initialPage]; [loadMore] appends the next contiguous page. Errors
  * from the first batch clear the list only when a refresh succeeds, while
  * append errors keep the loaded rows and require an explicit [retryAppend].
+ *
+ * Two ways of asking again, with deliberately different scope:
+ * - [refresh] is the explicit refresh button: drop every page and the cached
+ *   requests behind them, then show the first page again from the top.
+ * - [reload] is the silent refresh a feed does when it is shown again: it
+ *   replaces the first page's data and keeps the appended pages (and their
+ *   cache) untouched, so returning from a thread does not shrink a list the
+ *   reader had scrolled past its first page.
  */
 internal class ReadingPages internal constructor(
     private val model: ForumViewModel,
@@ -58,6 +67,24 @@ internal class ReadingPages internal constructor(
     var appendError by mutableStateOf("")
         private set
 
+    /**
+     * True when the list was rebuilt from cached pages, i.e. it is being shown
+     * again (returning from a detail page, switching a module back). Such a
+     * list is not empty, so [readingPages] will not fetch it; the caller asks
+     * for the silent [reload] instead. A list that starts empty already has its
+     * first response on the way.
+     */
+    var wasRestored = false
+        private set
+
+    /**
+     * Counts first-page answers (successes and, for [refresh], failures). A
+     * caller that started a silent [reload] watches this instead of the data
+     * identity, because a feed can legitimately answer with the same rows.
+     */
+    var revision by mutableIntStateOf(0)
+        private set
+
     /** A missing positive page total means no more. */
     private fun continues(data: JSONObject): Boolean {
         val pagination = paginationOf(data)
@@ -71,6 +98,15 @@ internal class ReadingPages internal constructor(
         get() = loaded.lastOrNull()?.data?.let(::continues) ?: false
 
     internal val isEmpty: Boolean get() = loaded.isEmpty()
+
+    /**
+     * Any request is outstanding, including the silent [reload], which keeps
+     * [loading] and [appending] false so it cannot move the rows on screen.
+     * Callers that would otherwise offer an explicit refresh use this to stay
+     * disabled, because [load] ignores a second request.
+     */
+    var busy by mutableStateOf(false)
+        private set
 
     init {
         // Restore the consecutive pages already fetched for this exact request
@@ -86,11 +122,31 @@ internal class ReadingPages internal constructor(
         // A list rebuilt from cache is already complete for now; only an empty
         // one still has its first response outstanding.
         loading = loaded.isEmpty()
+        wasRestored = loaded.isNotEmpty()
     }
 
     fun refresh() {
         if (inFlight) return
-        load(basePage, replace = true)
+        load(basePage, replace = true, keepPages = false)
+    }
+
+    /**
+     * Re-reads only the first page and leaves the appended pages untouched.
+     * Used when a feed is shown again (for example after a detail page closes):
+     * the first response is refreshed in place, so a list the reader had
+     * scrolled past the end of still has its second page below and its
+     * scroll position stays inside the same extent. A failure keeps every row
+     * and stays quiet; only [refresh] reports a failure, because only it
+     * promised a fresh list from the top.
+     *
+     * Returns whether the request actually started: a silent reload that lands
+     * while another request is in flight is dropped, and the caller must not
+     * wait for an answer that will never come.
+     */
+    fun reload(): Boolean {
+        if (inFlight) return false
+        load(basePage, replace = true, keepPages = loaded.isNotEmpty())
+        return true
     }
 
     fun loadMore() {
@@ -105,12 +161,18 @@ internal class ReadingPages internal constructor(
         load(page, replace = false)
     }
 
-    private fun load(page: Int, replace: Boolean) {
+    private fun load(page: Int, replace: Boolean, keepPages: Boolean = false) {
         if (inFlight) return
         inFlight = true
+        busy = true
         if (replace) {
-            loading = true
-            error = ""
+            // A silent reload keeps the rows on screen, so it must not raise the
+            // loading bar: that bar sits above the list and would shift the
+            // restored reading position down by its own height.
+            if (!keepPages) {
+                loading = true
+                error = ""
+            }
         } else {
             appending = true
             appendError = ""
@@ -122,27 +184,56 @@ internal class ReadingPages internal constructor(
                 val data = model.readData(operation, request)
                 if (model.sessionEpoch.value != epoch) return@launch
                 if (replace) {
-                    model.readingCache.invalidate(epoch, operation, identity)
                     appendError = ""
                     retryPage = null
+                    // The first page answered, so an earlier explicit failure is
+                    // stale even when the answer only replaced the first page.
+                    error = ""
+                    if (keepPages && loaded.isNotEmpty()) {
+                        // Replace the first page in place; appended pages and
+                        // their cache entries stay valid, so returning to the
+                        // feed does not shrink the extent the list is scrolled in.
+                        loaded[0] = LoadedPage(page, data)
+                        // A response that now reports the first page as the last
+                        // page means the appended pages are gone on the server.
+                        if (!continues(data) && loaded.size > 1) {
+                            loaded.subList(1, loaded.size).clear()
+                        }
+                    } else {
+                        model.readingCache.invalidate(epoch, operation, identity)
+                        loaded.clear()
+                        loaded.add(LoadedPage(page, data))
+                    }
+                } else {
+                    loaded.add(LoadedPage(page, data))
                 }
                 model.readingCache.put(epoch, operation, identity, key, data)
-                if (replace) loaded.clear()
-                loaded.add(LoadedPage(page, data))
                 retryPage = null
+                if (replace) revision++
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 val message = failure.message.orEmpty().ifBlank { "请求失败，请重试" }
                 if (replace) {
-                    error = message
+                    // A silent reload with rows already visible leaves them and
+                    // its failure unreported; [refresh] is the explicit retry.
+                    if (!keepPages) error = message
                 } else {
                     appendError = message
                     retryPage = page
                 }
+                // A failure still ends the request, so a caller waiting for
+                // the answer can drop its pending anchor instead of holding a
+                // stale row target for an unrelated later answer.
+                if (replace) revision++
             } finally {
-                if (replace) loading = false else appending = false
+                if (replace) {
+                    if (!keepPages) loading = false
+                } else {
+                    appending = false
+                }
                 inFlight = false
+                busy = false
             }
         }
     }
