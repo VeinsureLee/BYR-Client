@@ -116,6 +116,37 @@ internal fun ReadingAvatar(
     }
 }
 
+/**
+ * Drops whitespace-only text at the two ends of a parsed run and trims the
+ * surrounding whitespace from the first and last text part. Forum markup often
+ * wraps a letter or a reply in blank lines, which then showed up as an extra
+ * gap before the opening and after the closing line while neighbouring posts
+ * had none. Media and emoji parts count as content, so a body that starts with
+ * a picture is left alone.
+ */
+internal fun readingTrimmedBlock(parts: List<JSONObject>): List<JSONObject> {
+    fun isText(part: JSONObject) = part.optInt("Kind") == 0
+    fun isBlankText(part: JSONObject) = isText(part) && part.optString("Text").isBlank()
+    var first = 0
+    var last = parts.lastIndex
+    while (first <= last && isBlankText(parts[first])) first++
+    while (last >= first && isBlankText(parts[last])) last--
+    if (first > last) return emptyList()
+    val run = parts.subList(first, last + 1)
+    return run.mapIndexed { offset, part ->
+        val head = offset == 0 && isText(part)
+        val tail = offset == run.lastIndex && isText(part)
+        if (!head && !tail) return@mapIndexed part
+        val text = part.optString("Text")
+        val trimmed = when {
+            head && tail -> text.trim()
+            head -> text.trimStart()
+            else -> text.trimEnd()
+        }
+        if (trimmed.isEmpty()) null else JSONObject(part.toString()).put("Text", trimmed)
+    }.filterNotNull()
+}
+
 @Composable
 internal fun ReadingBody(
     parts: List<JSONObject>,
@@ -123,12 +154,17 @@ internal fun ReadingBody(
     open: (Route) -> Unit,
     audio: ReadingAudioSession? = null,
     audioScope: String = "",
+    paragraphSpacing: Dp = 8.dp,
 ) {
+    // Whitespace-only groups at the two ends of a paragraph are noise: with the
+    // 8dp gap between groups they become a visible blank line that a short
+    // reply does not have. Trimming every text group's edges makes the gap
+    // between blocks uniform whatever the markup wrapped them in.
     val groups = remember(parts, audio != null) {
         val groups = mutableListOf<List<JSONObject>>()
         var inline = mutableListOf<JSONObject>()
         fun flush() {
-            if (inline.isNotEmpty()) groups.add(inline)
+            if (inline.isNotEmpty()) groups.add(readingTrimmedBlock(inline))
             inline = mutableListOf()
         }
         for (part in parts) {
@@ -143,10 +179,10 @@ internal fun ReadingBody(
             }
         }
         flush()
-        groups
+        groups.filter(List<JSONObject>::isNotEmpty)
     }
     SelectionContainer {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(paragraphSpacing)) {
             for ((groupIndex, group) in groups.withIndex()) {
                 when (val kind = group.first().optInt("Kind")) {
                     1, 2 -> {

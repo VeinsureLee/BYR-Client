@@ -13,18 +13,25 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -49,7 +56,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -63,6 +69,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,7 +81,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -171,9 +180,10 @@ private val readingPages = setOf(
 
 /**
  * A detail screen is pushed as the single `screen/{entry}` destination; the
- * bottom-bar modules are separate destinations.
+ * bottom-bar modules are one `roots` destination holding a horizontal pager.
  */
 private const val DetailRoute = "screen/{entry}"
+private const val RootsRoute = "roots"
 
 /** Pages with their own editing, playback, zoom or viewer gestures: they must
  *  not turn a horizontal drag into a back/forward navigation. */
@@ -187,13 +197,28 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
     val entry by nav.currentBackStackEntryAsState()
     val foregroundEntryId = rememberUpdatedState(entry?.id)
     val destination = entry?.destination?.route
-    val current = tabs.firstOrNull { it.route.page == destination }?.route
-        ?: Route.decode(entry?.arguments?.getString("entry"))
+    // Root modules live in one horizontally paged destination, so a drag shows
+    // the outgoing and incoming pages side by side and settles on whichever
+    // covers half the viewport, instead of waiting for the gesture to commit
+    // before a small slide-in plays.
+    val pagerState = rememberPagerState { swipeTabs.size }
+    val scope = rememberCoroutineScope()
+    val current = when {
+        destination == RootsRoute -> swipeTabs.getOrNull(pagerState.currentPage)?.route
+            ?: swipeTabs.first().route
+        else -> Route.decode(entry?.arguments?.getString("entry"))
+    }
     val tab = tabs.firstOrNull { it.route == current }
-    val hasBottomBar = tab != null && current.page != "compose"
+    val hasBottomBar = (destination == RootsRoute || tab != null) && current.page != "compose"
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var lastBack by remember { mutableStateOf(0L) }
-    BackHandler(enabled = destination == "home") {
+    BackHandler(enabled = destination == RootsRoute) {
+        // A side tab returns to the first root page before the app itself can
+        // be exited, matching the reading direction of the pager.
+        if (pagerState.currentPage != 0) {
+            scope.launch { pagerState.animateScrollToPage(0) }
+            return@BackHandler
+        }
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastBack < 2_000L) activity.finish() else exitNotice()
         lastBack = now
@@ -225,7 +250,7 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
     val open: (Route) -> Unit = { route ->
         val currentEntry = nav.currentBackStackEntry
         val currentRoute = Route.decode(currentEntry?.arguments?.getString("entry"))
-        if (currentRoute == route) {
+        if (currentRoute == route && destination == DetailRoute) {
             // Re-tapping the same destination should not grow the back stack.
         } else if (route.page == "thread" && route.target.startsWith("board:") && currentRoute.page == "thread" &&
             currentEntry?.destination?.route == DetailRoute
@@ -244,30 +269,28 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
             nav.navigate("screen/" + route.encode())
         }
     }
-    // Bottom-bar taps and label swipes share one entry point. [shift] is the
-    // pages' travel direction; a tap passes 0 and keeps the old in-place swap.
-    val showTab: (Route, Int) -> Unit = { item, shift ->
-        val currentRoute = nav.currentBackStackEntry?.destination?.route
-        val changes = when {
-            item.page == "search" -> currentRoute != "home"
-            item.page == "compose" -> true
-            else -> currentRoute != item.page
-        }
-        if (changes) {
-            when {
-                item.page == "search" -> nav.popBackStack("home", inclusive = false, saveState = true)
-                item.page == "compose" -> open(item)
-                else -> nav.navigate(item.page) {
-                    popUpTo("home") { saveState = true }
-                    launchSingleTop = true
-                    restoreState = true
+    // A bottom-bar tap jumps the pager to that root page and slides the pages
+    // across, so the movement is the same as dragging halfway and letting go.
+    // From a detail page the bar first returns to the root stack in place; the
+    // frame is not asked to slide, because the destination change is not a
+    // reading step. Starting a new pager animation cancels the previous one.
+    val showTab: (Route) -> Unit = { item ->
+        if (item.page == "compose") {
+            open(item)
+        } else {
+            val target = swipeTabs.indexOfFirst { it.route.page == item.page }
+            if (target >= 0) {
+                if (destination != RootsRoute) {
+                    pendingDirection = 0
+                    nav.popBackStack(RootsRoute, inclusive = false)
+                    scope.launch { pagerState.scrollToPage(target) }
+                } else if (target != pagerState.currentPage) {
+                    // The pager animates the two pages itself; the frame must
+                    // not also shift, so no pending direction is left behind.
+                    pendingDirection = null
+                    scope.launch { pagerState.animateScrollToPage(target) }
                 }
             }
-            // open() marks a detail push as entering from the right; a bar tap
-            // or label swipe replaces that with its own direction.
-            pendingDirection = shift
-        } else {
-            pendingDirection = null
         }
     }
     val closeWithBackSwipe: () -> Unit = { pendingDirection = -1; back() }
@@ -281,15 +304,9 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
             modifier = Modifier.fillMaxSize().imePadding(),
             topBar = {
                 if (!fullScreenMedia) {
-                    TopAppBar(
-                        title = { Text(current.label.ifBlank { "BYR Client" }, maxLines = 1) },
-                        navigationIcon = {
-                            if (!hasBottomBar) {
-                                IconButton(onClick = back, modifier = Modifier.testTag("back")) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                                }
-                            }
-                        },
+                    CompactTopBar(
+                        title = current.label.ifBlank { "BYR Client" },
+                        onBack = if (hasBottomBar) null else back,
                         actions = {
                             // Look the action up by the route that is current
                             // right now, so a wide-screen board pane cannot
@@ -306,7 +323,7 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
                         tabs.forEach { item ->
                             NavigationBarItem(
                                 selected = item == tab,
-                                onClick = { showTab(item.route, 0) },
+                                onClick = { showTab(item.route) },
                                 icon = { Icon(item.icon, contentDescription = null) },
                                 label = { Text(item.route.label) },
                                 modifier = Modifier.testTag("tab-" + item.route.page),
@@ -316,70 +333,69 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
                 }
             },
         ) { padding ->
-            // Root tabs page sideways; a detail page swallows the two inward
-            // swipes at its edges as the familiar back gesture. Both are off
-            // while the keyboard is up, and editor/viewer pages are untouchable.
-            val rootIndex = when (destination) {
-                "home" -> 0
-                "sections" -> 1
-                "messages" -> 2
-                "profile" -> 3
-                else -> -1
-            }
+            // The root pages page under the finger: dragging shows the
+            // neighbouring page, and a release settles on whichever is more
+            // than half revealed. A detail page instead swallows the two
+            // inward swipes at its edges as the familiar back gesture.
             val swipeBack = destination == DetailRoute &&
                 current.page !in swipeExcludedPages && !keyboardVisible
-            val swipeForward: (() -> Unit)? =
-                if (!swipeBack && !keyboardVisible && rootIndex in 0 until swipeTabs.lastIndex) {
-                    { showTab(swipeTabs[rootIndex + 1].route, 1) }
-                } else {
-                    null
-                }
-            val swipeBackward: (() -> Unit)? =
-                if (!swipeBack && !keyboardVisible && rootIndex > 0) {
-                    { showTab(swipeTabs[rootIndex - 1].route, -1) }
-                } else {
-                    null
-                }
             NavigationFrame(
                 entryId = entry?.id,
                 direction = direction,
                 modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
                     .forumHorizontalSwipe(
                         entryId = entry?.id,
-                        edgeOnly = swipeBack,
-                        onLeft = if (swipeBack) closeWithBackSwipe else swipeForward,
-                        onRight = if (swipeBack) closeWithBackSwipe else swipeBackward,
+                        edgeOnly = true,
+                        onLeft = if (swipeBack) closeWithBackSwipe else null,
+                        onRight = if (swipeBack) closeWithBackSwipe else null,
                     ),
             ) {
                 NavHost(
                     navController = nav,
-                    startDestination = "home",
+                    startDestination = RootsRoute,
                     modifier = Modifier.fillMaxSize(),
-                    // Root modules swap in place instead of fading the whole frame;
-                    // the frame above shifts the newly revealed page instead.
+                    // Root modules page themselves; a detail push shifts the
+                    // whole frame instead of fading the two screens together.
                     enterTransition = { EnterTransition.None },
                     exitTransition = { ExitTransition.None },
                     popEnterTransition = { EnterTransition.None },
                     popExitTransition = { ExitTransition.None },
                 ) {
-                    composable("home") { screen ->
+                    composable(RootsRoute) { screen ->
                         ForegroundDestination(screen.id, foregroundEntryId) {
-                            ReadingScreen(tabs.first().route, model, open)
-                        }
-                    }
-                    composable("sections") { screen ->
-                        ForegroundDestination(screen.id, foregroundEntryId) {
-                            ReadingScreen(tabs[1].route, model, open)
-                        }
-                    }
-                    composable("messages") { screen ->
-                        ForegroundDestination(screen.id, foregroundEntryId) {
-                            FlowScreen(tabs[3].route, model, open, back)
-                        }
-                    }
-                    composable("profile") { screen ->
-                        ForegroundDestination(screen.id, foregroundEntryId) {
-                            FlowScreen(tabs[4].route, model, open, back)
+                            // A root page leaves composition once it scrolls
+                            // out of the viewport. Remember its saveable state
+                            // under its own key so the search text, a module
+                            // choice or a list position comes back unchanged
+                            // instead of resetting after a swipe.
+                            val pageStates = rememberSaveableStateHolder()
+                            HorizontalPager(
+                                state = pagerState,
+                                // A page composes the moment it starts entering
+                                // the viewport, so a drag still reveals the real
+                                // neighbour while the resting pages stay
+                                // uncomposed: no background tab fetches data in
+                                // the middle of another screen. Saveable state
+                                // below restores a left page when it returns.
+                                beyondViewportPageCount = 0,
+                                userScrollEnabled = !keyboardVisible,
+                                key = { index -> swipeTabs[index].route.page },
+                                modifier = Modifier.fillMaxSize().testTag("root-pager"),
+                            ) { index ->
+                                val page = swipeTabs[index].route
+                                pageStates.SaveableStateProvider(page.page) {
+                                    when (page.page) {
+                                        "search", "sections" -> ReadingScreen(page, model, open)
+                                        else -> FlowScreen(page, model, open, back)
+                                    }
+                                }
+                            }
+                            // The pager draws its pages side by side and
+                            // shifts them at draw time, so a page's semantics
+                            // bounds stay at rest mid-drag. Publish the live
+                            // offset instead, so the regression can prove a
+                            // half swipe really reveals both pages.
+                            PagerOffsetProbe(pagerState)
                         }
                     }
                     composable(DetailRoute) { screen ->
@@ -396,6 +412,69 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Publishes the root pager's fractional offset to the accessibility tree. The
+ * pages translate at draw time, so their semantics bounds cannot show a drag;
+ * this zero-size node can. It stays out of the visual layout and only exists
+ * for the instrumentation regression that checks a half swipe reveals both
+ * root pages.
+ */
+@Composable
+private fun PagerOffsetProbe(state: PagerState) {
+    val offset = state.currentPage + state.currentPageOffsetFraction
+    Box(
+        Modifier
+            .size(1.dp)
+            .semantics { set(RootPagerOffset, offset) }
+            .testTag("root-pager-offset"),
+    )
+}
+
+/**
+ * Lightweight app bar: 48dp of content under the status bar instead of the
+ * 64dp Material default, a 16sp title and 20dp glyphs. The touch targets stay
+ * 48dp inside that height, and the bar carries information only — a title plus
+ * at most one action — so it reads as a header rather than a second band.
+ */
+@Composable
+private fun CompactTopBar(
+    title: String,
+    onBack: (() -> Unit)?,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    Surface(color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onSurface) {
+        Row(
+            Modifier.fillMaxWidth().statusBarsPadding().height(48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.size(48.dp).testTag("back"),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "返回",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            } else {
+                Spacer(Modifier.size(16.dp))
+            }
+            Text(
+                title,
+                Modifier.weight(1f).padding(horizontal = 4.dp),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            actions()
+            Spacer(Modifier.size(4.dp))
         }
     }
 }

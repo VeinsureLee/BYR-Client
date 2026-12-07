@@ -309,7 +309,7 @@ class ForumFlowsTest {
         device.onNodeWithTag("tab-sections").performClick()
         // The default module is the top ten, so its rows and the widget request
         // are visible without opening another entry.
-        awaitTag("sections-screen")
+        awaitTab("sections")
         awaitTag("top-screen", 20_000)
         awaitRequests("GET /open/widget/topten.json")
         awaitTextContains("测试主题")
@@ -335,6 +335,38 @@ class ForumFlowsTest {
         awaitTag("home-collections")
         device.onNodeWithTag("home-collections").performClick()
         awaitTag("collections-screen", 20_000)
+    }
+
+    @Test
+    fun timelineAppendsTheNextPageWhenScrollingPastTheEnd() {
+        loginFixture()
+        // More rows than one page: the timeline must append the next page on
+        // overscroll instead of offering a 上一页 / 下一页 pager.
+        fixture("POST", "/__fixture/extra?count=40")
+        device.onNodeWithTag("tab-sections").performClick()
+        awaitTab("sections")
+        device.onNodeWithTag("home-timeline").performClick()
+        awaitRequests("GET /open/favorpost.json")
+        awaitTab("sections")
+        awaitTag("timeline-list", 20_000)
+        check(!hasTag("page-next")) { "the timeline still shows a page pager" }
+        val before = requestCount("GET /open/favorpost.json")
+        var pulls = 0
+        while (requestCount("GET /open/favorpost.json") == before && pulls < 8) {
+            device.onNodeWithTag("timeline-list").performTouchInput { swipeUp() }
+            device.waitForIdle()
+            pulls++
+        }
+        check(requestCount("GET /open/favorpost.json") > before) {
+            "scrolling to the end of the timeline did not request the next page"
+        }
+        // The appended rows compose below the first page's last row.
+        device.waitUntil(timeoutMillis = 20_000) {
+            runCatching {
+                device.onNodeWithTag("timeline-list").performScrollToNode(hasText("主题 141", substring = true))
+            }.isSuccess
+        }
+        awaitTextContains("主题 141")
     }
 
     @Test
@@ -581,10 +613,11 @@ class ForumFlowsTest {
         // The reader caches loaded pages, so pull the seeded attachment in.
         refreshThread()
         device.onNodeWithTag("thread-articles").performScrollToNode(hasText("话音测试.wav", substring = true))
-        // The play control waits in the floor body; nothing is fetched until it is pressed.
-        awaitText("播放", 20_000)
+        // The playing bar waits in the floor body; nothing is fetched until its
+        // leading triangle is pressed.
+        awaitAudioToggle("播放", 20_000)
         assertEquals(0, requestCount("GET /uploads/audio-1.wav"))
-        device.onNodeWithText("播放").performClick()
+        clickAudioToggle("播放")
         // The player lives in the thread itself; no separate audio page is pushed.
         awaitTag("media-audio", 20_000)
         check(!hasTag("media-audio-screen")) { "the audio opened a separate player page" }
@@ -602,17 +635,43 @@ class ForumFlowsTest {
     @Test
     fun rootPagesAndThreadSwipeInTheReadingDirection() {
         loginFixture()
-        // Root tabs slide between adjacent browsing pages from the mid body,
-        // clear of the system edge-gesture zones.
-        awaitTag("search-screen")
+        // The root pages live in one horizontally paged container. Compose lays
+        // the pages side by side and only shifts them at draw time, so
+        // semantics bounds cannot show the drag; the pager publishes its
+        // fractional offset instead.
+        awaitTab("search")
+        val width = device.onNodeWithTag("search-screen").fetchSemanticsNode().boundsInRoot.width
+        device.onNodeWithTag("search-screen").performTouchInput {
+            down(center)
+            repeat(4) { moveBy(Offset(-width * 0.1f, 0f)) }
+        }
+        device.waitForIdle()
+        // 0.4 of a page dragged: both root pages are on screen at once, which
+        // is the parity the commit-only swipe lacked.
+        val midOffset = pagerOffset()
+        check(midOffset > 0.15f && midOffset < 1f) {
+            "dragging halfway did not reveal both root pages (offset $midOffset)"
+        }
+        check(hasTag("sections-screen")) { "the incoming page was not composed during the drag" }
+        device.onNodeWithTag("search-screen").performTouchInput {
+            advanceEventTime(600)
+            up()
+        }
+        awaitTab("search", 20_000)
+
+        // A full swipe commits to the next root page. The search page leaves
+        // composition here, but its saveable state brings the same page back
+        // when it is dragged in again.
         device.onNodeWithTag("search-screen").performTouchInput {
             swipeLeft(startX = width * 0.8f, endX = width * 0.2f)
         }
-        awaitTag("sections-screen", 20_000)
+        awaitTab("sections", 20_000)
+        device.waitForIdle()
+        check(kotlin.math.round(pagerOffset()) == 1f) { "the pager did not settle on the sections page" }
         device.onNodeWithTag("sections-screen").performTouchInput {
             swipeRight(startX = width * 0.2f, endX = width * 0.8f)
         }
-        awaitTag("search-screen", 20_000)
+        awaitTab("search", 20_000)
 
         // An edge-inward horizontal swipe on a detail page returns to the list.
         openThread()
@@ -624,6 +683,10 @@ class ForumFlowsTest {
         }
         awaitTag("board-screen", 20_000)
     }
+
+    /** The root pager's live offset in pages: 0 = search, 1 = sections, … */
+    private fun pagerOffset(): Float =
+        device.onNodeWithTag("root-pager-offset").fetchSemanticsNode().config[RootPagerOffset]
 
     @Test
     fun longMailExpandsAndCollapsesTheFullBody() {
@@ -900,9 +963,10 @@ class ForumFlowsTest {
         awaitTextContains("测试主题")
 
         device.onNodeWithTag("back").performClick()
-        awaitTag("tab-sections")
+        // Back returns to the pager on the page the detail was opened from.
+        awaitTab("profile")
         device.onNodeWithTag("tab-sections").performClick()
-        awaitTag("sections-screen")
+        awaitTab("sections")
         // 版面推荐 moved into the home overflow menu next to 时间线 and 文章收藏.
         device.onNodeWithTag("home-more").performClick()
         awaitTag("home-recommend")
@@ -969,7 +1033,10 @@ class ForumFlowsTest {
     private fun openBoard() {
         loginFixture()
         device.onNodeWithTag("tab-sections").performClick()
-        awaitTag("sections-screen")
+        // The sections page is composed as the pager neighbour even while the
+        // search page is showing, so wait for the bar to select it before
+        // touching anything inside it.
+        awaitTab("sections")
         // 全部分区 lives in the home overflow menu since the module reshuffle.
         device.onNodeWithTag("home-more").performClick()
         awaitTag("all-sections", 20_000)
@@ -1050,13 +1117,25 @@ class ForumFlowsTest {
         device.onNodeWithTag(tag).fetchSemanticsNode()
             .config[SemanticsProperties.Text].joinToString("") { it.text }
 
-    /** Labels of every `media-audio-toggle` on screen, in tree order. */
+    /**
+     * Every audio play/pause control on screen, in tree order. The idle bar and
+     * the active player share one visual slot but not one tag (the idle row is
+     * addressed per attachment), so the accessible name — 播放 / 暂停 — is the
+     * stable handle for both, which is also what a screen reader announces.
+     */
+    private fun audioToggleNodes() =
+        device.onAllNodes(
+            androidx.compose.ui.test.SemanticsMatcher("is an audio toggle") { node ->
+                val tag = node.config.getOrElse(SemanticsProperties.TestTag) { "" }
+                (tag == "media-audio-toggle" || tag.startsWith("media-audio-play-")) &&
+                    SemanticsProperties.ContentDescription in node.config
+            },
+        )
+
     private fun audioToggleLabels(): List<String> =
-        device.onAllNodesWithTag("media-audio-toggle")
-            .fetchSemanticsNodes(atLeastOneRootRequired = false)
-            .map { node ->
-                node.config.getOrElse(SemanticsProperties.Text) { emptyList() }.joinToString("") { it.text }
-            }
+        audioToggleNodes().fetchSemanticsNodes(atLeastOneRootRequired = false).map { node ->
+            node.config[SemanticsProperties.ContentDescription].joinToString("")
+        }
 
     private fun awaitAudioToggle(label: String, timeout: Long = 12_000) {
         device.waitUntil(timeoutMillis = timeout) { audioToggleLabels().any { it.contains(label) } }
@@ -1065,7 +1144,7 @@ class ForumFlowsTest {
     private fun clickAudioToggle(label: String) {
         val index = audioToggleLabels().indexOfFirst { it.contains(label) }
         check(index >= 0) { "no $label audio toggle is on screen" }
-        device.onAllNodesWithTag("media-audio-toggle")[index].performClick()
+        audioToggleNodes()[index].performClick()
     }
 
     private fun isEmulator(): Boolean =
@@ -1101,6 +1180,26 @@ class ForumFlowsTest {
 
     private fun hasTag(tag: String): Boolean =
         device.onAllNodesWithTag(tag).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+
+    /**
+     * Whether the bottom bar shows [page] as the current root page. The root
+     * pages share one pager and the neighbour is always composed, so a screen
+     * tag being present says nothing about which page the user is looking at;
+     * the bar's selected state is the only honest signal.
+     */
+    private fun tabSelected(page: String): Boolean =
+        runCatching {
+            device.onNodeWithTag("tab-$page").fetchSemanticsNode()
+                .config.getOrElse(SemanticsProperties.Selected) { false }
+        }.getOrDefault(false)
+
+    private fun awaitTab(page: String, timeout: Long = 12_000) {
+        val index = listOf("search", "sections", "messages", "profile").indexOf(page)
+        device.waitUntil(timeoutMillis = timeout) {
+            tabSelected(page) && runCatching { kotlin.math.abs(pagerOffset() - index) <= 0.01f }
+                .getOrDefault(false)
+        }
+    }
 
     private fun awaitTag(tag: String, timeout: Long = 12_000) {
         device.waitUntil(timeoutMillis = timeout) { hasTag(tag) }

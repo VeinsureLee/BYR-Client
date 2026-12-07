@@ -1061,19 +1061,46 @@ private fun ReadingArticleFeed(
     listState: LazyListState = rememberLazyListState(),
     restoreViewport: Pair<Int, Int>? = null,
 ) {
-    var page by rememberSaveable(route.page) { mutableIntStateOf(route.number.coerceAtLeast(1)) }
     val operation = when (route.page) {
         "timeline" -> "LoadTimeline"
         "collections" -> "LoadCollection"
         "recommend" -> "LoadRecommendations"
         else -> "LoadTopTen"
     }
-    val feed = readingLoad(model, epoch, operation, readingArgs("page" to page, "size" to 30))
+    // Feeds page the same way boards do: the first response stays on screen and
+    // scrolling past the end appends the next contiguous page. The widget
+    // feeds (十大 / 推荐) answer without a pagination block, so hasMore stays
+    // false and the list simply ends.
+    val pages = readingPages(
+        model, epoch, operation, identity = route.page,
+        initialPage = route.number.coerceAtLeast(1),
+        argsForPage = { page -> readingArgs("page" to page, "size" to 30) },
+        paginationOf = { value -> value.readingObject("pagination") },
+    )
     // The embedded top module hands its refresh to the home menu, so the
     // toolbar only shows a refresh action on standalone feed screens.
-    DisposableEffect(feed, embedded) {
-        if (embedded) registerRefresh?.invoke(feed::refresh)
+    DisposableEffect(pages, embedded) {
+        if (embedded) registerRefresh?.invoke(pages::refresh)
         onDispose { if (embedded) registerRefresh?.invoke(null) }
+    }
+    // A feed is a digest rather than a reading position, so showing it asks the
+    // server again: restored pages stay on screen while the answer arrives, and
+    // this refresh does not scroll. Only the explicit refresh button returns to
+    // the top. Boards keep the opposite rule and trust their cached pages.
+    LaunchedEffect(pages) { pages.refresh() }
+    // A successful refresh returns to the first page at the top; a failed one
+    // keeps the loaded rows and the reader's position.
+    var refreshRequested by remember { mutableStateOf(false) }
+    val doRefresh: () -> Unit = {
+        if (!pages.loading && !pages.appending) {
+            refreshRequested = true
+            pages.refresh()
+        }
+    }
+    LaunchedEffect(refreshRequested, pages.loading) {
+        if (!refreshRequested || pages.loading) return@LaunchedEffect
+        if (pages.error.isEmpty() && pages.pages.isNotEmpty()) listState.scrollToItem(0)
+        refreshRequested = false
     }
     val scope = rememberCoroutineScope()
     var collectionError by remember { mutableStateOf("") }
@@ -1085,21 +1112,19 @@ private fun ReadingArticleFeed(
         else -> "${route.page}-screen"
     }
     Column(Modifier.fillMaxSize().testTag(screenTag)) {
-        ReadingStatus(feed)
+        if (pages.loading) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("reading-loading"))
+        if (pages.error.isNotEmpty()) ReadingFailure(pages.error, "${route.page}-retry", doRefresh)
         if (collectionError.isNotEmpty()) ReadingFailure(collectionError, "collection-error")
-        val value = feed.value ?: return@Column
-        val articles = value.readingArray("article")
-        val ordered = if (route.page == "timeline") articles.sortedByDescending { it.readingText("post_time").toLongOrNull() ?: 0L } else articles
+        val value = pages.pages.firstOrNull() ?: return@Column
+        val articles = pages.pages.flatMap { it.readingArray("article") }
+        val ordered = if (route.page == "timeline") {
+            articles.sortedByDescending { it.readingText("post_time").toLongOrNull() ?: 0L }
+        } else {
+            articles
+        }
         // Widget feeds such as the top ten may return several floors of the
         // same thread; key on board + original article id so keys stay unique.
         val keys = readingArticleKeys(ordered)
-        val pager = value.readingObject("pagination")
-        var previousPage by rememberSaveable { mutableIntStateOf(0) }
-        val loadedPage = pager.optInt("page_current_count")
-        LaunchedEffect(loadedPage) {
-            if (previousPage > 0 && previousPage != loadedPage) listState.scrollToItem(0)
-            previousPage = loadedPage
-        }
         // Restore the pending leave position once the feed has data, then
         // consume it so a later module switch does not reset the list again.
         LaunchedEffect(listState, restoreViewport, ordered.isNotEmpty()) {
@@ -1110,17 +1135,27 @@ private fun ReadingArticleFeed(
             if (model.readingCache.topTenViewport == saved) model.readingCache.topTenViewport = null
         }
         if (!embedded) {
-            TextButton(onClick = feed::refresh, enabled = !feed.loading, modifier = Modifier.align(Alignment.End).padding(horizontal = 8.dp)) {
-                Text("刷新")
-            }
+            TextButton(
+                onClick = doRefresh,
+                enabled = !pages.loading && !pages.appending,
+                modifier = Modifier.align(Alignment.End).padding(horizontal = 8.dp),
+            ) { Text("刷新") }
         }
-        val listModifier = if (route.page == "top") Modifier.weight(1f).testTag("top-list") else Modifier.weight(1f)
+        val listModifier = when (route.page) {
+            "top" -> Modifier.weight(1f).testTag("top-list")
+            else -> Modifier.weight(1f).testTag("${route.page}-list")
+        }
         LazyColumn(
-            listModifier,
+            listModifier
+                .loadReadingPageAtEnd(
+                    listState,
+                    enabled = !pages.loading && !pages.appending && pages.appendError.isEmpty() && pages.hasMore,
+                    onMore = pages::loadMore,
+                ),
             state = listState,
             contentPadding = PaddingValues(bottom = 8.dp),
         ) {
-            if (ordered.isEmpty()) item { ReadingEmpty("暂无主题") }
+            if (ordered.isEmpty() && !pages.loading) item { ReadingEmpty("暂无主题") }
             itemsIndexed(ordered, key = { index, _ -> keys[index] }) { index, article ->
                 if (route.page == "top") {
                     ReadingTopRow(article, "", open)
@@ -1141,7 +1176,11 @@ private fun ReadingArticleFeed(
                     }
                 }
             }
+            if (pages.appending) item("feed-appending") {
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp).testTag("feed-appending"))
+            } else if (pages.appendError.isNotEmpty()) item("feed-append-error") {
+                ReadingFailure(pages.appendError, "feed-append-retry", pages::retryAppend)
+            }
         }
-        ReadingPager(pager, page, !feed.loading) { page = it }
     }
 }

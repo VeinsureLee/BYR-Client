@@ -2,15 +2,19 @@ package cn.byr.bbs.byrclient
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -52,10 +56,10 @@ internal class ReadingAudioSession {
 
 /**
  * In-place audio row for a post body. Until [ReadingAudioSession.activate] is
- * called it shows only the file name and a 48dp play button, so the asset is
- * not downloaded and no player exists. A press fetches the file once and hands
- * it to [ReadingAudioPlayer], which autoplays and keeps pause, progress and
- * resume in this same row.
+ * called it shows only the file name in a bar whose leading triangle is the
+ * play control, so the asset is not downloaded and no player exists. A press
+ * fetches the file once and hands it to [ReadingAudioPlayer], which autoplays
+ * and keeps pause, progress and resume in this same bar.
  */
 @Composable
 internal fun ReadingInlineAudio(
@@ -84,28 +88,18 @@ internal fun ReadingInlineAudio(
     DisposableEffect(key, url) { onDispose { session.release(key) } }
 
     if (!active) {
-        // Tapping the row or its play button starts the same flow; nothing is
-        // fetched until one of them is pressed.
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .clickable(enabled = url.isNotBlank()) { session.activate(key) }
+        // Tapping the bar or its leading triangle starts the same flow; nothing
+        // is fetched until one of them is pressed.
+        AudioBar(
+            modifier = Modifier.clickable(enabled = url.isNotBlank()) { session.activate(key) }
                 .testTag(containerTag),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                name,
-                Modifier.weight(1f).testTag("media-audio-file-$key"),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            OutlinedButton(
-                onClick = { session.activate(key) },
-                enabled = url.isNotBlank(),
-                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("media-audio-play-$key"),
-            ) { Text("播放") }
-        }
+            playing = false,
+            onToggle = { session.activate(key) },
+            toggleEnabled = url.isNotBlank(),
+            toggleTag = "media-audio-play-$key",
+            title = name,
+            titleTag = "media-audio-file-$key",
+        )
         return
     }
 
@@ -128,12 +122,13 @@ internal fun ReadingInlineAudio(
             Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag(containerTag),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                name,
-                Modifier.fillMaxWidth().testTag("media-audio-file-$key"),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+            AudioBar(
+                playing = false,
+                onToggle = {},
+                toggleEnabled = false,
+                toggleTag = "media-audio-play-$key",
+                title = name,
+                titleTag = "media-audio-file-$key",
             )
             Text(
                 loaded.error,
@@ -152,19 +147,58 @@ internal fun ReadingInlineAudio(
                 ) { Text("取消") }
             }
         }
-        else -> Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(containerTag),
+        else -> AudioBar(
+            modifier = Modifier.testTag(containerTag),
+            playing = false,
+            onToggle = {},
+            toggleEnabled = false,
+            toggleTag = "media-audio-play-$key",
+            title = name,
+            titleTag = "media-audio-file-$key",
+            trailing = { LinearProgressIndicator(Modifier.testTag("media-audio-loading-$key")) },
+        )
+    }
+}
+
+/**
+ * Leading play/pause slot plus one title line. Inline audio and the attached
+ * player share it so every audio in the body reads as the same bar.
+ */
+@Composable
+private fun AudioBar(
+    playing: Boolean,
+    onToggle: () -> Unit,
+    toggleEnabled: Boolean,
+    toggleTag: String,
+    title: String,
+    titleTag: String,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            FilledIconButton(
+                onClick = onToggle,
+                enabled = toggleEnabled,
+                modifier = Modifier.size(44.dp).testTag(toggleTag).audioToggleSemantics(playing),
+            ) {
+                AudioToggleIcon(playing = playing)
+            }
             Text(
-                name,
-                Modifier.weight(1f).testTag("media-audio-file-$key"),
+                title,
+                Modifier.weight(1f).padding(start = 10.dp).testTag(titleTag),
                 style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            LinearProgressIndicator(Modifier.testTag("media-audio-loading-$key"))
+            if (trailing != null) Box(Modifier.padding(start = 12.dp)) { trailing() }
         }
     }
 }

@@ -20,12 +20,22 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
 /** How far a newly revealed page starts from, and how long it takes to settle. */
 private val EntryShift = 20.dp
 private const val EntryMillis = 160
+
+/**
+ * The root pager's live offset, in pages: `0.5` means the first and second root
+ * pages are each showing half the viewport. Compose draws the pages side by
+ * side and translates them at draw time, so the semantics bounds of a page stay
+ * at their resting place during a drag; the offset is the honest signal that a
+ * half swipe really reveals both pages, and the instrumentation test reads it.
+ */
+internal val RootPagerOffset = SemanticsPropertyKey<Float>("RootPagerOffset")
 
 /** Horizontal travel that counts as a committed swipe, and the edge band a
  *  back/forward swipe must start from when [forumHorizontalSwipe] is edge-only. */

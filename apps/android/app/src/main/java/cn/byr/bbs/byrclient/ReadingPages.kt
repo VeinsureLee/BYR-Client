@@ -47,7 +47,9 @@ internal class ReadingPages internal constructor(
     private var retryPage: Int? = null
 
     val pages: List<JSONObject> get() = loaded.map { it.data }
-    var loading by mutableStateOf(false)
+    // Starts true so the first frame after construction shows progress rather
+    // than an empty page; the restore below clears it when cache had rows.
+    var loading by mutableStateOf(true)
         private set
     var appending by mutableStateOf(false)
         private set
@@ -81,6 +83,9 @@ internal class ReadingPages internal constructor(
             if (!continues(data)) break
             page++
         }
+        // A list rebuilt from cache is already complete for now; only an empty
+        // one still has its first response outstanding.
+        loading = loaded.isEmpty()
     }
 
     fun refresh() {

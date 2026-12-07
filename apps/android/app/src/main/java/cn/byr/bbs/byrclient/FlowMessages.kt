@@ -248,12 +248,12 @@ internal fun FlowConversation(route: Route, model: ForumViewModel, open: (Route)
     val epoch by model.sessionEpoch.collectAsState()
     LazyColumn(
         Modifier.fillMaxSize().testTag("conversation-list"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         item("header") {
             Row(
-                Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                Modifier.fillMaxWidth().defaultMinSize(minHeight = 44.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -364,7 +364,10 @@ private fun FlowMessageBubble(
  * Text of the body that the reader can actually see: plain text, emoji and link
  * labels keep their paragraph breaks, while images and attachments are ignored.
  * Collapsing is decided from this text alone, so a short caption that carries a
- * large image or a long URL does not push the mail into its folded state.
+ * large image or a long URL does not push the mail into its folded state. The
+ * surrounding blank lines are dropped first: the bubble supplies its own gap,
+ * so leading or trailing newlines in the markup showed up as an uneven blank
+ * line between otherwise identical replies.
  */
 private fun messageVisibleText(parts: List<JSONObject>): String = buildString {
     for (part in parts) {
@@ -372,7 +375,7 @@ private fun messageVisibleText(parts: List<JSONObject>): String = buildString {
             0, 3, 4 -> append(part.flowText("Text"))
         }
     }
-}
+}.trim('\n', '\r')
 
 /**
  * The body is parsed once and shared by the normal render and the length
@@ -417,7 +420,10 @@ private fun FlowMessagePreview(
             )
             collapsedAttachments()
         }
-        else -> ReadingBody(parsed, model, open)
+        // The same body renderer as a thread floor, but with the tighter
+        // paragraph gap a chat bubble wants: 4dp keeps the reply compact while
+        // still separating the visible blocks.
+        else -> ReadingBody(parsed, model, open, paragraphSpacing = 4.dp)
     }
     // The detail page passes the timestamp as [footer] so it hugs the body; the
     // fold toggle follows it rather than separating it from the text.
