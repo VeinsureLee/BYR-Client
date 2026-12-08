@@ -64,9 +64,12 @@ type arguments struct {
 	Quote            *application.AIQuote
 	Cursor           int
 	BoardPage        int
-	BatchSize        int
+	MinPosts         int
 	MaxBoardsPerStep int
 	Refresh          bool
+	Category         string
+	MemoryID         string
+	AIPreferences    application.AIUserPreferences
 }
 
 func (b *Bridge) dispatch(ctx context.Context, operation string, p arguments, session application.SessionInfo) (any, error) {
@@ -258,12 +261,22 @@ func (b *Bridge) dispatch(ctx context.Context, operation string, p arguments, se
 		return nil, app.DeleteAIConversation(ctx, p.ConversationID)
 	case "ClearAIConversations":
 		return nil, app.ClearAIConversations(ctx, p.Generation)
+	case "AIMemory":
+		return app.AIMemory(ctx)
+	case "SaveAIPreferences":
+		return app.SaveAIPreferences(ctx, p.AIPreferences)
+	case "AddAIMemory":
+		return app.AddAIMemory(ctx, p.Category, p.Content, "manual")
+	case "DeleteAIMemory":
+		return app.DeleteAIMemory(ctx, p.MemoryID)
+	case "ClearAIMemory":
+		return app.ClearAIMemory(ctx, p.Generation)
 	case "SearchUserPostsStep":
 		return app.SearchUserPostsStep(ctx, application.UserPostsStepRequest{
 			Author:           p.Author,
 			Cursor:           p.Cursor,
 			BoardPage:        p.BoardPage,
-			BatchSize:        p.BatchSize,
+			MinPosts:         p.MinPosts,
 			MaxBoardsPerStep: p.MaxBoardsPerStep,
 			PageSize:         p.Size,
 			Refresh:          p.Refresh,

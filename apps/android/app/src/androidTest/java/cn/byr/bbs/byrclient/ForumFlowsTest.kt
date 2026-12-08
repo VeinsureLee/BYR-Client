@@ -1273,7 +1273,7 @@ class ForumFlowsTest {
         awaitTag("ai-pending-quote", 15_000)
         awaitTextContains("引用用户：author")
 
-        // Returning to the profile, historical posts stay idle until clicked, scan 4-board batches, and offer Refresh.
+        // Returning to the profile, historical posts stay idle until clicked, scan sequentially until >=4 posts, and offer Refresh.
         device.onNodeWithTag("back").performClick()
         awaitTag("profile-screen", 15_000)
         val beforeSearch = requestCount("GET /open/search/article.json")
@@ -1283,6 +1283,34 @@ class ForumFlowsTest {
         awaitTag("profile-posts-board-Other", 20_000)
         awaitTag("profile-posts-board-Test", 20_000)
         awaitTag("profile-posts-refresh", 10_000)
+    }
+
+    @Test
+    fun aiMemoryPreferencesAndTimelineTopRefreshWork() {
+        loginFixture()
+        // Switching to Sections -> Timeline exposes top-bar refresh directly.
+        summonSearchNavBar()
+        clickTab("sections")
+        awaitTag("home-timeline", 15_000)
+        device.onNodeWithTag("home-timeline").performClick()
+        awaitTag("sections-refresh", 15_000)
+        device.onNodeWithTag("sections-refresh").performClick()
+
+        // Navigate to Settings -> AI Memory & Preferences and save a preference + long-term memory.
+        clickTab("profile")
+        awaitTag("profile-settings", 15_000)
+        clickInPage("profile-settings")
+        awaitTag("settings-ai-memory", 15_000)
+        clickInPage("settings-ai-memory")
+        awaitTag("ai-pref-style-concise", 15_000)
+        device.onNodeWithTag("ai-pref-style-concise").performClick()
+        device.onNodeWithTag("ai-pref-boards").performTextReplacement("JobInfo, Test")
+        clickInPage("ai-memory-save-prefs")
+        awaitTextContains("已保存 AI 偏好设置")
+
+        device.onNodeWithTag("ai-memory-input").performTextReplacement("关注校招与分布式系统")
+        clickInPage("ai-memory-add")
+        awaitTextContains("关注校招与分布式系统")
     }
 
     /**

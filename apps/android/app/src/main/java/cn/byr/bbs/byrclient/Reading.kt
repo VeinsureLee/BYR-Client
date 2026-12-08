@@ -2,6 +2,12 @@ package cn.byr.bbs.byrclient
 
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -40,6 +46,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,6 +58,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -975,6 +983,16 @@ private fun ReadingHome(model: ForumViewModel, epoch: Int, open: (Route) -> Unit
         }
         open(route)
     }
+    // Publish active module's refresh directly to the root top-right AppBar so
+    // 今日十大, 时间线, and 收藏版面 all have one-tap refresh alongside pull-to-refresh.
+    val activeHomeRefresh = refreshes[module]
+    ReadingToolbarRefresh(
+        route = Route("sections", "分区"),
+        enabled = activeHomeRefresh != null,
+        onRefresh = { activeHomeRefresh?.invoke() },
+    )
+    val moduleOrder = remember { mapOf("top" to 0, "timeline" to 1, "favorites" to 2) }
+    val slideEasing = remember { CubicBezierEasing(0.2f, 0.9f, 0.2f, 1f) }
     BoxWithConstraints(Modifier.fillMaxSize().testTag("sections-screen")) {
         val compact = maxWidth < 360.dp
         Column(Modifier.fillMaxSize()) {
@@ -1001,32 +1019,46 @@ private fun ReadingHome(model: ForumViewModel, epoch: Int, open: (Route) -> Unit
                         )
                     }
                 }
-                HomeMoreMenu(openFromHome, refreshes[module])
+                HomeMoreMenu(openFromHome, activeHomeRefresh)
             }
-            states.SaveableStateProvider("$epoch/$module") {
-                // Bind each feed's refresh to a fixed module key, not to the
-                // current `module`: the outgoing feed's dispose runs after the
-                // switch, and must not remove the incoming module's action.
-                fun registerFor(key: String): (((() -> Unit)?) -> Unit) = { action ->
-                    if (action == null) refreshes.remove(key) else refreshes[key] = action
-                }
-                when (module) {
-                    "favorites" -> ReadingFavorites(model, epoch, openFromHome)
-                    // 时间线 renders the shared timeline feed in place; the
-                    // standalone route stays available from the menu below.
-                    "timeline" -> ReadingArticleFeed(
-                        Route("timeline", "时间线"), model, epoch, openFromHome,
-                        embedded = true,
-                        registerRefresh = registerFor("timeline"),
-                        listState = timelineListState,
-                    )
-                    else -> ReadingArticleFeed(
-                        Route("top", "今日十大"), model, epoch, openFromHome,
-                        embedded = true,
-                        registerRefresh = registerFor("top"),
-                        listState = topListState,
-                        restoreViewport = savedTopViewport,
-                    )
+            AnimatedContent(
+                targetState = module,
+                transitionSpec = {
+                    val forward = (moduleOrder[targetState] ?: 0) >= (moduleOrder[initialState] ?: 0)
+                    if (forward) {
+                        slideInHorizontally(tween(220, easing = slideEasing)) { it } togetherWith
+                            slideOutHorizontally(tween(220, easing = slideEasing)) { -(it * 0.25f).toInt() }
+                    } else {
+                        slideInHorizontally(tween(220, easing = slideEasing)) { -(it * 0.25f).toInt() } togetherWith
+                            slideOutHorizontally(tween(220, easing = slideEasing)) { it }
+                    }
+                },
+                label = "home-module-slide",
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) { activeModule ->
+                states.SaveableStateProvider("$epoch/$activeModule") {
+                    fun registerFor(key: String): (((() -> Unit)?) -> Unit) = { action ->
+                        if (action == null) refreshes.remove(key) else refreshes[key] = action
+                    }
+                    when (activeModule) {
+                        "favorites" -> ReadingFavorites(
+                            model, epoch, openFromHome,
+                            registerRefresh = registerFor("favorites"),
+                        )
+                        "timeline" -> ReadingArticleFeed(
+                            Route("timeline", "时间线"), model, epoch, openFromHome,
+                            embedded = true,
+                            registerRefresh = registerFor("timeline"),
+                            listState = timelineListState,
+                        )
+                        else -> ReadingArticleFeed(
+                            Route("top", "今日十大"), model, epoch, openFromHome,
+                            embedded = true,
+                            registerRefresh = registerFor("top"),
+                            listState = topListState,
+                            restoreViewport = savedTopViewport,
+                        )
+                    }
                 }
             }
         }
@@ -1118,24 +1150,59 @@ private fun ReadingBoardRow(board: JSONObject, open: (Route) -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReadingFavorites(model: ForumViewModel, epoch: Int, open: (Route) -> Unit) {
+private fun ReadingFavorites(
+    model: ForumViewModel,
+    epoch: Int,
+    open: (Route) -> Unit,
+    registerRefresh: (((() -> Unit)?) -> Unit)? = null,
+) {
     val favorites = readingLoad(model, epoch, "LoadFavoriteBoards", readingArgs("directory" to "0"))
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = { open(Route("collections", "文章收藏")) }) { Text("文章收藏") }
-            TextButton(onClick = favorites::refresh, enabled = !favorites.loading) { Text("刷新版面") }
+    var userRefreshing by remember { mutableStateOf(false) }
+    val doRefresh: () -> Unit = {
+        if (!favorites.loading) {
+            userRefreshing = true
+            favorites.refresh()
         }
-        ReadingStatus(favorites)
+    }
+    LaunchedEffect(userRefreshing, favorites.loading) {
+        if (userRefreshing && !favorites.loading) userRefreshing = false
+    }
+    val latestRefresh = rememberUpdatedState(doRefresh)
+    DisposableEffect(favorites, registerRefresh) {
+        if (registerRefresh != null) registerRefresh.invoke { latestRefresh.value() }
+        onDispose { registerRefresh?.invoke(null) }
+    }
+    if (registerRefresh == null) {
+        ReadingToolbarRefresh(Route("favorites", "收藏版面"), enabled = !favorites.loading, onRefresh = doRefresh)
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = { open(Route("collections", "文章收藏")) }) { Text("查看文章收藏") }
+        }
+        if (favorites.loading && !userRefreshing) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("reading-loading"))
+        if (favorites.failure.isNotEmpty()) ReadingFailure(favorites.failure, "reading-retry", doRefresh)
         val response = favorites.value ?: return@Column
         val boards = response.readingArray("boards").ifEmpty { response.readingObject("favorite").readingArray("board") }
-        LazyColumn(Modifier.fillMaxSize()) {
-            itemsIndexed(boards) { _, board -> ReadingBoardRow(board, open) }
-            if (boards.isEmpty()) item { ReadingEmpty("还没有收藏版面") }
+        PullToRefreshBox(
+            isRefreshing = userRefreshing && favorites.loading,
+            onRefresh = doRefresh,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
+            LazyColumn(Modifier.fillMaxSize()) {
+                itemsIndexed(boards) { _, board -> ReadingBoardRow(board, open) }
+                if (boards.isEmpty()) item { ReadingEmpty("还没有收藏版面") }
+            }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReadingBoard(
     route: Route, model: ForumViewModel, epoch: Int, open: (Route) -> Unit,
@@ -1178,8 +1245,9 @@ private fun ReadingBoard(
     var changingFavorite by remember { mutableStateOf(false) }
     var favoriteError by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val pullState = rememberBottomPullState()
     Column(Modifier.fillMaxSize().testTag("board-screen")) {
-        if (pages.loading) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("reading-loading"))
+        if (pages.loading && !refreshRequested) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("reading-loading"))
         if (pages.error.isNotEmpty()) ReadingFailure(pages.error, "board-retry", doRefresh)
         val value = first ?: return@Column
         val boardName = value.readingText("name").ifEmpty { route.board }
@@ -1198,82 +1266,92 @@ private fun ReadingBoard(
             .takeIf { page -> page > 0 } ?: route.number.coerceAtLeast(1)
         val openThread: (Route) -> Unit = { target ->
             if (target.id != selectedThread) {
-                // The split reader parses this as "board:<page>:<index>:<offset>".
-                // The page is the one the list was opened at and the index
-                // counts its rows including the appended ones; ReadingPages
-                // reloads the cached consecutive pages on return, so the
-                // position survives appending and the original page meaning
-                // (diving straight into page N of a board) is kept.
                 open(target.copy(target = "board:$loadedPage:${list.firstVisibleItemIndex}:${list.firstVisibleItemScrollOffset}"))
             }
         }
-        LazyColumn(
-            Modifier.weight(1f).testTag("board-list")
-                .loadReadingPageAtEnd(
-                    list,
-                    enabled = !pages.loading && !pages.appending && pages.appendError.isEmpty() && pages.hasMore,
-                    onMore = pages::loadMore,
-                ),
-            state = list,
+        PullToRefreshBox(
+            isRefreshing = refreshRequested && pages.loading,
+            onRefresh = doRefresh,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-            item {
-                Surface(color = MaterialTheme.colorScheme.surface) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Text(value.readingText("description").ifBlank { route.label.ifBlank { boardName } }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                        Row(
-                            Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            TextButton(onClick = doRefresh, enabled = !pages.loading) { Text("刷新") }
-                            TextButton(
-                                onClick = {
-                                    changingFavorite = true
-                                    favoriteError = ""
-                                    scope.launch {
-                                        try {
-                                            model.readData("SetFavorite", readingArgs("board" to boardName, "directory" to "0", "favorite" to !favorite))
-                                            favoriteOverride = !favorite
-                                        } catch (cancelled: CancellationException) {
-                                            throw cancelled
-                                        } catch (failure: Exception) {
-                                            favoriteError = failure.message.orEmpty().ifBlank { "收藏操作失败" }
-                                        } finally {
-                                            changingFavorite = false
+            LazyColumn(
+                Modifier.fillMaxSize().testTag("board-list")
+                    .loadReadingPageAtEnd(
+                        list,
+                        enabled = !pages.loading && !pages.appending && pages.appendError.isEmpty() && pages.hasMore,
+                        onMore = pages::loadMore,
+                        pullState = pullState,
+                    ),
+                state = list,
+            ) {
+                item {
+                    Surface(color = MaterialTheme.colorScheme.surface) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    value.readingText("description").ifBlank { route.label.ifBlank { boardName } },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = {
+                                        changingFavorite = true
+                                        favoriteError = ""
+                                        scope.launch {
+                                            try {
+                                                model.readData("SetFavorite", readingArgs("board" to boardName, "directory" to "0", "favorite" to !favorite))
+                                                favoriteOverride = !favorite
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (failure: Exception) {
+                                                favoriteError = failure.message.orEmpty().ifBlank { "收藏操作失败" }
+                                            } finally {
+                                                changingFavorite = false
+                                            }
                                         }
-                                    }
-                                },
-                                enabled = !changingFavorite,
-                                modifier = Modifier.testTag("board-favorite"),
-                            ) { Text(if (favorite) "取消收藏" else "收藏版面") }
-                            if (!value.optBoolean("is_read_only") && value.optBoolean("allow_post", true)) {
-                                TextButton(onClick = { open(Route("compose", "发帖", board = boardName)) }) { Text("发帖") }
+                                    },
+                                    enabled = !changingFavorite,
+                                    modifier = Modifier.testTag("board-favorite"),
+                                ) { Text(if (favorite) "取消收藏" else "收藏版面") }
+                                if (!value.optBoolean("is_read_only") && value.optBoolean("allow_post", true)) {
+                                    TextButton(onClick = { open(Route("compose", "发帖", board = boardName)) }) { Text("发帖") }
+                                }
                             }
+                            if (favoriteError.isNotBlank()) ReadingFailure(favoriteError, "board-favorite-error")
                         }
-                        if (favoriteError.isNotBlank()) ReadingFailure(favoriteError, "board-favorite-error")
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            }
-            val (pinned, regular) = articles.partition { it.optBoolean("is_top") }
-            if (pinned.isNotEmpty()) item {
-                // The triangle and the trailing count state whether the group
-                // is open, so the row reads as an expand/collapse control.
-                ReadingRow(
-                    if (pinnedOpen) "▾ 收起置顶主题（${pinned.size}）" else "▸ 查看置顶主题（${pinned.size}）",
-                    tag = "board-pinned",
-                    surfaceColor = MaterialTheme.colorScheme.surfaceVariant,
-                ) { pinnedOpen = !pinnedOpen }
-            }
-            if (pinnedOpen) itemsIndexed(pinned) { _, article -> ReadingArticleRow(article, boardName, selectedThread, openThread) }
-            itemsIndexed(regular) { _, article -> ReadingArticleRow(article, boardName, selectedThread, openThread) }
-            if (articles.isEmpty()) item { ReadingEmpty("暂无主题") }
-            if (pages.appending) item {
-                LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp).testTag("board-appending"))
-            }
-            if (pages.appendError.isNotEmpty()) item {
-                // Append failures keep the loaded rows and the current scroll
-                // position; retrying resumes the next page in place.
-                ReadingFailure(pages.appendError, "board-append-retry", pages::retryAppend)
+                val (pinned, regular) = articles.partition { it.optBoolean("is_top") }
+                if (pinned.isNotEmpty()) item {
+                    ReadingRow(
+                        if (pinnedOpen) "▾ 收起置顶主题（${pinned.size}）" else "▸ 查看置顶主题（${pinned.size}）",
+                        tag = "board-pinned",
+                        surfaceColor = MaterialTheme.colorScheme.surfaceVariant,
+                    ) { pinnedOpen = !pinnedOpen }
+                }
+                if (pinnedOpen) itemsIndexed(pinned) { _, article -> ReadingArticleRow(article, boardName, selectedThread, openThread) }
+                itemsIndexed(regular) { _, article -> ReadingArticleRow(article, boardName, selectedThread, openThread) }
+                if (articles.isEmpty()) item { ReadingEmpty("暂无主题") }
+                if (articles.isNotEmpty()) item("board-footer") {
+                    ReadingBottomLoadFooter(
+                        pullState = pullState,
+                        loading = pages.appending,
+                        hasMore = pages.hasMore,
+                        error = pages.appendError,
+                        onRetry = pages::retryAppend,
+                        onLoadMore = pages::loadMore,
+                        loadingTag = "board-appending",
+                        errorTag = "board-append-retry",
+                    )
+                }
             }
         }
     }
@@ -1339,6 +1417,7 @@ private fun ReadingTopRow(article: JSONObject, fallbackBoard: String, open: (Rou
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReadingArticleFeed(
     route: Route,
@@ -1405,12 +1484,16 @@ private fun ReadingArticleFeed(
         if (embedded) registerRefresh?.invoke({ latestRefresh.value() })
         onDispose { if (embedded) registerRefresh?.invoke(null) }
     }
+    if (!embedded) {
+        ReadingToolbarRefresh(route, enabled = !pages.busy, onRefresh = doRefresh)
+    }
     LaunchedEffect(refreshRequested, pages.loading) {
         if (!refreshRequested || pages.loading) return@LaunchedEffect
         if (pages.error.isEmpty() && pages.pages.isNotEmpty()) listState.scrollToItem(0)
         refreshRequested = false
     }
     val scope = rememberCoroutineScope()
+    val pullState = rememberBottomPullState()
     var collectionError by remember { mutableStateOf("") }
     // The embedded top module owns `top-screen` so the home regression that
     // scrolls its rows keeps matching; the embedded timeline keeps the same
@@ -1420,7 +1503,7 @@ private fun ReadingArticleFeed(
         else -> "${route.page}-screen"
     }
     Column(Modifier.fillMaxSize().testTag(screenTag)) {
-        if (pages.loading) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("reading-loading"))
+        if (pages.loading && !refreshRequested) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("reading-loading"))
         if (pages.error.isNotEmpty()) ReadingFailure(pages.error, "${route.page}-retry", doRefresh)
         if (collectionError.isNotEmpty()) ReadingFailure(collectionError, "collection-error")
         val value = pages.pages.firstOrNull() ?: return@Column
@@ -1476,54 +1559,59 @@ private fun ReadingArticleFeed(
             listState.scrollToItem(saved.first.coerceIn(0, ordered.lastIndex), saved.second)
             if (model.readingCache.topTenViewport == saved) model.readingCache.topTenViewport = null
         }
-        if (!embedded) {
-            TextButton(
-                onClick = doRefresh,
-                // busy also covers the silent reload, which leaves loading and
-                // appending false; a refresh pressed then would be dropped.
-                enabled = !pages.busy,
-                modifier = Modifier.align(Alignment.End).padding(horizontal = 8.dp),
-            ) { Text("刷新") }
-        }
         val listModifier = when (route.page) {
-            "top" -> Modifier.weight(1f).testTag("top-list")
-            else -> Modifier.weight(1f).testTag("${route.page}-list")
+            "top" -> Modifier.fillMaxSize().testTag("top-list")
+            else -> Modifier.fillMaxSize().testTag("${route.page}-list")
         }
-        LazyColumn(
-            listModifier
-                .loadReadingPageAtEnd(
-                    listState,
-                    enabled = !pages.loading && !pages.appending && pages.appendError.isEmpty() && pages.hasMore,
-                    onMore = pages::loadMore,
-                ),
-            state = listState,
-            contentPadding = PaddingValues(bottom = 8.dp),
+        PullToRefreshBox(
+            isRefreshing = refreshRequested && pages.loading,
+            onRefresh = doRefresh,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-            if (ordered.isEmpty() && !pages.loading) item { ReadingEmpty("暂无主题") }
-            itemsIndexed(ordered, key = { index, _ -> keys[index] }) { index, article ->
-                if (route.page == "top") {
-                    ReadingTopRow(article, "", open)
-                } else {
-                    ReadingArticleRow(article) { thread ->
-                        if (route.page != "collections") open(thread)
-                        else scope.launch {
-                            collectionError = ""
-                            try {
-                                model.call("RememberCollection", readingArgs("board" to thread.board, "id" to thread.id))
-                                open(thread)
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (failure: Exception) {
-                                collectionError = failure.message.orEmpty().ifBlank { "无法打开收藏" }
+            LazyColumn(
+                listModifier
+                    .loadReadingPageAtEnd(
+                        listState,
+                        enabled = !pages.loading && !pages.appending && pages.appendError.isEmpty() && pages.hasMore,
+                        onMore = pages::loadMore,
+                        pullState = pullState,
+                    ),
+                state = listState,
+                contentPadding = PaddingValues(bottom = 8.dp),
+            ) {
+                if (ordered.isEmpty() && !pages.loading) item { ReadingEmpty("暂无主题") }
+                itemsIndexed(ordered, key = { index, _ -> keys[index] }) { index, article ->
+                    if (route.page == "top") {
+                        ReadingTopRow(article, "", open)
+                    } else {
+                        ReadingArticleRow(article) { thread ->
+                            if (route.page != "collections") open(thread)
+                            else scope.launch {
+                                collectionError = ""
+                                try {
+                                    model.call("RememberCollection", readingArgs("board" to thread.board, "id" to thread.id))
+                                    open(thread)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    collectionError = failure.message.orEmpty().ifBlank { "无法打开收藏" }
+                                }
                             }
                         }
                     }
                 }
-            }
-            if (pages.appending) item("feed-appending") {
-                LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp).testTag("feed-appending"))
-            } else if (pages.appendError.isNotEmpty()) item("feed-append-error") {
-                ReadingFailure(pages.appendError, "feed-append-retry", pages::retryAppend)
+                if (ordered.isNotEmpty()) item("feed-footer") {
+                    ReadingBottomLoadFooter(
+                        pullState = pullState,
+                        loading = pages.appending,
+                        hasMore = pages.hasMore,
+                        error = pages.appendError,
+                        onRetry = pages::retryAppend,
+                        onLoadMore = pages::loadMore,
+                        loadingTag = "feed-appending",
+                        errorTag = "feed-append-retry",
+                    )
+                }
             }
         }
     }

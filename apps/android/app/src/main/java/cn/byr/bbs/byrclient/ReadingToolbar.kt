@@ -1,5 +1,6 @@
 package cn.byr.bbs.byrclient
 
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
@@ -30,19 +31,29 @@ internal class ReadingToolbarAction(
 }
 
 /**
- * Refresh actions published by reading screens for the root `TopAppBar`.
+ * Optional secondary app-bar action slot (e.g. thread collect star next to
+ * refresh, or PM compose-with-subject button next to refresh) owned by a route.
+ */
+internal class ReadingToolbarExtraAction(
+    val route: Route,
+    private val contentState: State<@Composable RowScope.() -> Unit>,
+) {
+    @Composable
+    fun Render(scope: RowScope) {
+        contentState.value.invoke(scope)
+    }
+}
+
+/**
+ * App-bar actions published by screens for the root `TopAppBar`.
  *
- * Screens live inside the NavHost content while the app bar belongs to the
- * root `Scaffold`, so each page registers under its own [Route] and the bar
- * looks up exactly the route that is current right now. Keying on the whole
- * route (not the page name) keeps a wide-screen board pane from answering for
- * the thread being read: both panes are composed together but their routes
- * differ. Registrations are tokens, so an outgoing screen's `onDispose` can
- * only remove its own action and never the one the next route already
- * published.
+ * Keying on the whole [Route] keeps a wide-screen board pane from answering for
+ * the thread beside it, and token unregistering guarantees an outgoing screen's
+ * `onDispose` never clears the incoming route's action.
  */
 internal class ReadingToolbarRegistry {
     private val actions = mutableStateMapOf<Route, ReadingToolbarAction>()
+    private val extras = mutableStateMapOf<Route, ReadingToolbarExtraAction>()
 
     fun register(
         route: Route,
@@ -58,15 +69,29 @@ internal class ReadingToolbarRegistry {
         if (actions[action.route] === action) actions.remove(action.route)
     }
 
+    fun registerExtra(
+        route: Route,
+        content: State<@Composable RowScope.() -> Unit>,
+    ): ReadingToolbarExtraAction {
+        val extra = ReadingToolbarExtraAction(route, content)
+        extras[route] = extra
+        return extra
+    }
+
+    fun unregisterExtra(extra: ReadingToolbarExtraAction) {
+        if (extras[extra.route] === extra) extras.remove(extra.route)
+    }
+
     fun actionFor(route: Route): ReadingToolbarAction? = actions[route]
+
+    fun extraFor(route: Route): ReadingToolbarExtraAction? = extras[route]
 }
 
 internal val LocalReadingToolbar = compositionLocalOf<ReadingToolbarRegistry?> { null }
 
 /**
  * Publish this page's refresh action to the root app bar for the lifetime of
- * the page. [enabled] and [onRefresh] are updated on every recomposition, so
- * callers can pass plain values and lambdas that close over changing state.
+ * the page.
  */
 @Composable
 internal fun ReadingToolbarRefresh(route: Route, enabled: Boolean, onRefresh: () -> Unit) {
@@ -80,9 +105,29 @@ internal fun ReadingToolbarRefresh(route: Route, enabled: Boolean, onRefresh: ()
 }
 
 /**
- * The app-bar button for a registered action: a round-arrow refresh icon with
- * the accessible name 「刷新」. The tag follows the page so the existing
- * thread and board regressions keep finding the action.
+ * Publish optional extra top-right action buttons rendered directly beside the
+ * refresh icon for [route].
+ */
+@Composable
+internal fun ReadingToolbarExtra(route: Route, content: @Composable RowScope.() -> Unit) {
+    val registry = LocalReadingToolbar.current ?: return
+    val contentState = rememberUpdatedState(content)
+    DisposableEffect(registry, route) {
+        val extra = registry.registerExtra(route, contentState)
+        onDispose { registry.unregisterExtra(extra) }
+    }
+}
+
+/** Renders all registered top-right actions (extra actions + refresh) for [route]. */
+@Composable
+internal fun RowScope.ReadingToolbarSlot(registry: ReadingToolbarRegistry, route: Route) {
+    registry.extraFor(route)?.Render(this)
+    registry.actionFor(route)?.let { ReadingToolbarActionButton(it) }
+}
+
+/**
+ * The app-bar button for a registered refresh action: a round-arrow refresh
+ * icon with the accessible name 「刷新」.
  */
 @Composable
 internal fun ReadingToolbarActionButton(action: ReadingToolbarAction) {

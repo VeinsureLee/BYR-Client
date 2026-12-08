@@ -24,6 +24,40 @@ type AIHistoryStore interface {
 	Clear(ctx context.Context, account string) error
 }
 
+// AIMemoryStore persists account-isolated long-term AI memories and user preferences.
+type AIMemoryStore interface {
+	Load(ctx context.Context, account string) (AIMemoryState, error)
+	Save(ctx context.Context, account string, state AIMemoryState) error
+}
+
+// AIUserPreferences stores user-configured AI assistant habits and style.
+type AIUserPreferences struct {
+	ReplyStyle         string   `json:"replyStyle"`                   // "concise" | "balanced" | "detailed"
+	Tone               string   `json:"tone"`                         // "neutral" | "friendly" | "academic"
+	PreferredBoards    []string `json:"preferredBoards,omitempty"`    // e.g. ["JobInfo", "Talking"]
+	CustomInstructions string   `json:"customInstructions,omitempty"` // freeform persistent guidance
+	AutoMemory         *bool    `json:"autoMemory,omitempty"`         // allow AI to save/recall long-term memories
+	UseHistoryMemory   *bool    `json:"useHistoryMemory,omitempty"`   // inject recent cross-chat summaries
+}
+
+// AIMemoryEntry is one account-scoped long-term memory fact or preference.
+type AIMemoryEntry struct {
+	ID        string `json:"id"`
+	Category  string `json:"category"` // "preference" | "fact" | "interest" | "context"
+	Content   string `json:"content"`
+	Source    string `json:"source"` // "manual" | "ai"
+	CreatedAt int64  `json:"createdAt"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+// AIMemoryState is the complete account-scoped memory and preference profile.
+type AIMemoryState struct {
+	Preferences        AIUserPreferences `json:"preferences"`
+	Entries            []AIMemoryEntry   `json:"entries"`
+	UpdatedAt          int64             `json:"updatedAt"`
+	HistoryMemoryCount int               `json:"historyMemoryCount,omitempty"`
+}
+
 // AIProviderStatus exposes non-secret provider metadata and masked key state to UIs.
 type AIProviderStatus struct {
 	ID              string   `json:"id"`

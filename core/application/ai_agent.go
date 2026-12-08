@@ -237,12 +237,36 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 	}
 	useNativeWeb := webOn && spec.NativeWebSearch
 	useClientWeb := webOn && !spec.NativeWebSearch
-	tools := forumToolDefs(useClientWeb, webOn)
+
+	var memState AIMemoryState
+	if a.aiMemory != nil {
+		if loadedMem, memErr := a.aiMemory.Load(requestCtx, credential.Username); memErr == nil {
+			memState = loadedMem
+		}
+	}
+	memState = normalizeMemoryState(memState)
+	var recentHistory []AIConversationSummary
+	if a.aiHistory != nil && memState.Preferences.useHistoryMemoryEnabled() {
+		if summaries, listErr := a.aiHistory.List(requestCtx, credential.Username); listErr == nil {
+			recentHistory = summaries
+		}
+	}
+
+	registry := a.buildAgentToolRegistry(useClientWeb, webOn, memState.Preferences.autoMemoryEnabled())
+	tools := registry.Definitions()
+
+	systemPrompt := buildAISystemPrompt(now, webOn, useNativeWeb)
+	if memBlock := buildMemoryPromptSection(memState, recentHistory, conv.ID, question); memBlock != "" {
+		systemPrompt += "\n" + memBlock
+	}
+	if memState.Preferences.autoMemoryEnabled() && a.aiMemory != nil {
+		systemPrompt += "\n5. 当用户明确透露长期有效的个人背景、兴趣方向或回复偏好（或明确要求记住/忘掉某件事）时，可调用 memory_save / memory_delete 更新长期记忆。"
+	}
 
 	llmMessages := make([]aihttp.Message, 0, len(conv.Messages)+3)
 	llmMessages = append(llmMessages, aihttp.Message{
 		Role:    "system",
-		Content: buildAISystemPrompt(now, webOn, useNativeWeb),
+		Content: systemPrompt,
 	})
 
 	historyStart := 0
@@ -410,11 +434,14 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 				runErr = sessionErr
 				break
 			}
-			label := toolCallLabel(tc.Function.Name, tc.Function.Arguments)
+			label := registry.Label(tc.Function.Name, tc.Function.Arguments)
 			trace := AIToolTrace{Name: tc.Function.Name, Label: label}
 			emit(AIEvent{Type: "tool_start", ConversationID: conv.ID, Tool: &trace})
 
-			outcome := a.executeAITool(requestCtx, credential.Username, generation, tc.Function.Name, tc.Function.Arguments)
+			outcome := registry.Execute(requestCtx, aiToolContext{
+				Credential: credential,
+				Generation: generation,
+			}, tc.Function.Name, tc.Function.Arguments)
 			for _, cite := range outcome.Citations {
 				addCitation(cite)
 			}

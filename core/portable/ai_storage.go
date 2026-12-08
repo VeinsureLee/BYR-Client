@@ -328,3 +328,62 @@ func (s *fileAIHistoryStore) Clear(ctx context.Context, account string) error {
 	}
 	return nil
 }
+
+// fileAIMemoryStore persists account-isolated AI user preferences and long-term
+// memory entries under <stateDir>/ai-memory/<account_hash>.json.
+type fileAIMemoryStore struct {
+	root string
+	mu   sync.Mutex
+}
+
+type aiMemoryDocument struct {
+	Version int                       `json:"version"`
+	State   application.AIMemoryState `json:"state"`
+}
+
+func (s *fileAIMemoryStore) accountFile(account string) (string, error) {
+	key := strings.ToLower(strings.TrimSpace(account))
+	if key == "" {
+		return "", errors.New("AI 记忆需要登录账号")
+	}
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(s.root, hex.EncodeToString(sum[:16])+".json"), nil
+}
+
+func (s *fileAIMemoryStore) Load(ctx context.Context, account string) (application.AIMemoryState, error) {
+	if err := ctx.Err(); err != nil {
+		return application.AIMemoryState{}, err
+	}
+	path, err := s.accountFile(account)
+	if err != nil {
+		return application.AIMemoryState{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) || len(raw) == 0 {
+		return application.AIMemoryState{}, nil
+	}
+	if err != nil {
+		return application.AIMemoryState{}, err
+	}
+	var doc aiMemoryDocument
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return application.AIMemoryState{}, nil
+	}
+	return doc.State, nil
+}
+
+func (s *fileAIMemoryStore) Save(ctx context.Context, account string, state application.AIMemoryState) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	path, err := s.accountFile(account)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	doc := aiMemoryDocument{Version: 1, State: state}
+	return writeAtomicJSON(path, doc)
+}

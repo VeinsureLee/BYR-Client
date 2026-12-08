@@ -1,6 +1,9 @@
 package cn.byr.bbs.byrclient
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -38,6 +41,17 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
+internal fun openExternalBrowser(context: Context, rawUrl: String) {
+    val target = rawUrl.trim()
+    if (!target.startsWith("http://") && !target.startsWith("https://")) return
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }.onFailure {
+        Toast.makeText(context, "未找到可用的浏览器应用", Toast.LENGTH_SHORT).show()
+    }
+}
+
 internal data class ParsedThreadTarget(
     val board: String,
     val threadId: String,
@@ -58,7 +72,7 @@ internal data class ParsedThreadTarget(
 
 internal data class AiLinkContext(
     val defaultThread: Pair<String, String>? = null,
-    val knownUsers: Map<String, String> = emptyMap(), // alias/uid -> uid
+    val knownUsers: Map<String, String> = emptyMap(),
 )
 
 private val ByrThreadRegex = Regex("""(?i)^(?:byr://thread/|https?://bbs\.byr\.cn/(?:#!)?article/)([^/\s?#]+)/(\d+)(?:#([^\s]+))?""")
@@ -213,7 +227,6 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             i++
             continue
         }
-        // 1. Fenced code block
         FenceStartRegex.matchEntire(line)?.let { m ->
             val fenceChar = m.groupValues[1][0]
             val fenceLen = m.groupValues[1].length
@@ -232,19 +245,16 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             blocks.add(MdBlock.Code(lang, codeLines.joinToString("\n")))
             continue
         }
-        // 2. Horizontal rule
         if (HrRegex.matches(line)) {
             blocks.add(MdBlock.Divider)
             i++
             continue
         }
-        // 3. ATX Heading
         HeadingRegex.matchEntire(line)?.let { m ->
             blocks.add(MdBlock.Heading(m.groupValues[1].length, m.groupValues[2].trim()))
             i++
             continue
         }
-        // 4. Table
         if (i + 1 < lines.size && line.contains('|') && TableSepRegex.matches(lines[i + 1])) {
             val headers = splitTableRow(line)
             i += 2
@@ -256,7 +266,6 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             blocks.add(MdBlock.Table(headers, rows))
             continue
         }
-        // 5. Blockquote
         if (line.trimStart().startsWith(">")) {
             val quoteLines = ArrayList<String>()
             while (i < lines.size && lines[i].trimStart().startsWith(">")) {
@@ -266,18 +275,15 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             blocks.add(MdBlock.Quote(quoteLines.joinToString("\n")))
             continue
         }
-        // 6. Unordered list item
         UnorderedListRegex.matchEntire(line)?.let { m ->
             val indent = (m.groupValues[1].length / 2).coerceIn(0, 3)
             var body = m.groupValues[2]
             val marker = when {
                 body.startsWith("[x] ", ignoreCase = true) -> {
-                    body = body.substring(4)
-                    "☑"
+                    body = body.substring(4); "☑"
                 }
                 body.startsWith("[ ] ") -> {
-                    body = body.substring(4)
-                    "☐"
+                    body = body.substring(4); "☐"
                 }
                 else -> "•"
             }
@@ -285,14 +291,12 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             i++
             continue
         }
-        // 7. Ordered list item
         OrderedListRegex.matchEntire(line)?.let { m ->
             val indent = (m.groupValues[1].length / 2).coerceIn(0, 3)
             blocks.add(MdBlock.ListItem(m.groupValues[2], indent, m.groupValues[3]))
             i++
             continue
         }
-        // 8. Paragraph
         val para = ArrayList<String>()
         para.add(line)
         i++
@@ -509,15 +513,7 @@ private fun AiInlineMarkdownText(
     }
     val annotated = remember(text, linkColor, codeBg, linkContext) {
         buildAnnotatedString {
-            appendMarkdownInline(
-                text = text,
-                linkStyle = linkStyle,
-                codeBg = codeBg,
-                linkContext = linkContext,
-                context = context,
-                open = open,
-                insideLink = false,
-            )
+            appendMarkdownInline(text, linkStyle, codeBg, linkContext, context, open, insideLink = false)
         }
     }
     Text(annotated, style = style, modifier = modifier)
@@ -543,24 +539,16 @@ private fun AnnotatedString.Builder.appendMarkdownInline(
         if (plain.isEmpty()) return
         val chunk = plain.toString()
         plain.setLength(0)
-        if (insideLink) {
-            append(chunk)
-        } else {
-            appendAutoLinkedPlain(chunk, linkStyle, linkContext, context, open)
-        }
+        if (insideLink) append(chunk) else appendAutoLinkedPlain(chunk, linkStyle, linkContext, context, open)
     }
 
     while (i < text.length) {
         val ch = text[i]
-
-        // Escaped character
         if (ch == '\\' && i + 1 < text.length && text[i + 1] in EscapableMdChars) {
             plain.append(text[i + 1])
             i += 2
             continue
         }
-
-        // Inline code: `code` or ``code``
         if (ch == '`') {
             var tickCount = 0
             while (i + tickCount < text.length && text[i + tickCount] == '`') tickCount++
@@ -569,15 +557,11 @@ private fun AnnotatedString.Builder.appendMarkdownInline(
             if (closeIdx > i + tickCount) {
                 flushPlain()
                 val codeText = text.substring(i + tickCount, closeIdx)
-                withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg)) {
-                    append(" $codeText ")
-                }
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg)) { append(" $codeText ") }
                 i = closeIdx + tickCount
                 continue
             }
         }
-
-        // Markdown link: [label](url) (supports nested formatting in label and balanced parens in url)
         if (ch == '[' && !insideLink) {
             val parsed = parseMarkdownLinkAt(text, i)
             if (parsed != null) {
@@ -592,8 +576,6 @@ private fun AnnotatedString.Builder.appendMarkdownInline(
                 continue
             }
         }
-
-        // Bold + Italic: ***text***
         if (text.startsWith("***", i)) {
             val closeIdx = text.indexOf("***", i + 3)
             if (closeIdx > i + 3) {
@@ -605,8 +587,6 @@ private fun AnnotatedString.Builder.appendMarkdownInline(
                 continue
             }
         }
-
-        // Bold: **text** (recursively renders links/code/italic inside bold!)
         if (text.startsWith("**", i)) {
             val closeIdx = findClosingDelimiter(text, i + 2, "**")
             if (closeIdx > i + 2) {
@@ -618,8 +598,6 @@ private fun AnnotatedString.Builder.appendMarkdownInline(
                 continue
             }
         }
-
-        // Strikethrough: ~~text~~
         if (text.startsWith("~~", i)) {
             val closeIdx = text.indexOf("~~", i + 2)
             if (closeIdx > i + 2) {
@@ -631,8 +609,6 @@ private fun AnnotatedString.Builder.appendMarkdownInline(
                 continue
             }
         }
-
-        // Italic: *text* (avoid matching list bullets or stray spaces)
         if (ch == '*' && !text.startsWith("**", i) && i + 1 < text.length && !text[i + 1].isWhitespace()) {
             val closeIdx = findClosingSingleStar(text, i + 1)
             if (closeIdx > i + 1) {
@@ -644,8 +620,6 @@ private fun AnnotatedString.Builder.appendMarkdownInline(
                 continue
             }
         }
-
-        // Bare URL: byr://... or https?://...
         if (!insideLink && (text.startsWith("http://", i) || text.startsWith("https://", i) || text.startsWith("byr://", i))) {
             val m = BareUrlPrefixRegex.find(text.substring(i))
             if (m != null) {
@@ -654,15 +628,12 @@ private fun AnnotatedString.Builder.appendMarkdownInline(
                     flushPlain()
                     withLink(LinkAnnotation.Clickable("ai-url", linkStyle) {
                         openAiLink(rawUrl, rawUrl, context, open)
-                    }) {
-                        append(rawUrl)
-                    }
+                    }) { append(rawUrl) }
                     i += rawUrl.length
                     continue
                 }
             }
         }
-
         plain.append(ch)
         i++
     }
@@ -676,18 +647,8 @@ private fun parseMarkdownLinkAt(text: String, start: Int): Triple<String, String
     while (i < text.length) {
         when (text[i]) {
             '\\' -> i += 2
-            '[' -> {
-                depth++
-                i++
-            }
-            ']' -> {
-                depth--
-                if (depth == 0) {
-                    closeBracket = i
-                    break
-                }
-                i++
-            }
+            '[' -> { depth++; i++ }
+            ']' -> { depth--; if (depth == 0) { closeBracket = i; break }; i++ }
             '\n' -> return null
             else -> i++
         }
@@ -699,18 +660,8 @@ private fun parseMarkdownLinkAt(text: String, start: Int): Triple<String, String
     while (j < text.length) {
         when (text[j]) {
             '\\' -> j += 2
-            '(' -> {
-                parenDepth++
-                j++
-            }
-            ')' -> {
-                parenDepth--
-                if (parenDepth == 0) {
-                    closeParen = j
-                    break
-                }
-                j++
-            }
+            '(' -> { parenDepth++; j++ }
+            ')' -> { parenDepth--; if (parenDepth == 0) { closeParen = j; break }; j++ }
             '\n' -> return null
             else -> j++
         }
@@ -725,16 +676,10 @@ private fun parseMarkdownLinkAt(text: String, start: Int): Triple<String, String
 private fun findClosingDelimiter(text: String, from: Int, delimiter: String): Int {
     var i = from
     while (i <= text.length - delimiter.length) {
-        if (text[i] == '\\') {
-            i += 2
-            continue
-        }
+        if (text[i] == '\\') { i += 2; continue }
         if (text[i] == '`') {
             val endTick = text.indexOf('`', i + 1)
-            if (endTick > i) {
-                i = endTick + 1
-                continue
-            }
+            if (endTick > i) { i = endTick + 1; continue }
         }
         if (text.startsWith(delimiter, i)) return i
         i++
@@ -758,9 +703,7 @@ private fun findClosingSingleStar(text: String, from: Int): Int {
 
 private fun trimTrailingUrlPunctuation(url: String): String {
     var end = url.length
-    while (end > 0 && url[end - 1] in ".,;:!?。，、；：！？）》】\"") {
-        end--
-    }
+    while (end > 0 && url[end - 1] in ".,;:!?。，、；：！？）》】\"") end--
     return url.substring(0, end)
 }
 
@@ -791,7 +734,6 @@ private fun AnnotatedString.Builder.appendAutoLinkedPlain(
         }
     }
     if (users.isNotEmpty()) {
-        // Match longest alias first so "alice_wu" wins over "alice".
         val sortedAliases = users.entries
             .filter { (alias, uid) -> alias.length >= 2 && uid.isNotBlank() && !uid.startsWith("IWhisper") }
             .sortedByDescending { it.key.length }
@@ -818,9 +760,7 @@ private fun AnnotatedString.Builder.appendAutoLinkedPlain(
         if (hit.range.first > cursor) append(chunk.substring(cursor, hit.range.first))
         withLink(LinkAnnotation.Clickable("ai-auto", linkStyle) {
             openAiLink(hit.url, hit.label.removePrefix("@"), context, open)
-        }) {
-            append(hit.label)
-        }
+        }) { append(hit.label) }
         cursor = hit.range.last + 1
     }
     if (cursor < chunk.length) append(chunk.substring(cursor))

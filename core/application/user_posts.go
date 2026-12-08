@@ -5,19 +5,19 @@ import (
 	"errors"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/VeinsureLee/BYR-Client/core/forum"
 )
 
-// UserPostsStepRequest scans one user's historical posts incrementally in small
-// parallel board windows (default 4 boards at a time) so profile screens load
-// quickly without hammering every board at once.
+// UserPostsStepRequest scans one user's historical posts sequentially (one
+// board at a time, concurrency 1) so profile screens stay gentle on the forum.
+// Scanning accumulates hits across boards until at least MinPosts (default 4)
+// have been collected, or returns a checkpoint after MaxBoardsPerStep boards.
 type UserPostsStepRequest struct {
 	Author           string `json:"author"`
 	Cursor           int    `json:"cursor"`
 	BoardPage        int    `json:"boardPage"`
-	BatchSize        int    `json:"batchSize"`
+	MinPosts         int    `json:"minPosts"`
 	MaxBoardsPerStep int    `json:"maxBoardsPerStep"`
 	PageSize         int    `json:"pageSize"`
 	Refresh          bool   `json:"refresh"`
@@ -32,11 +32,12 @@ type UserPostsBoardBatch struct {
 	Articles         []forum.Article `json:"articles"`
 }
 
-// UserPostsStepResult returns one or more non-empty board batches found in the
-// current parallel window, or a progress checkpoint after skipping up to
-// MaxBoardsPerStep empty boards.
+// UserPostsStepResult returns one or more non-empty board batches found during
+// this sequential step, along with the exact cursor for resuming on scroll.
 type UserPostsStepResult struct {
 	Found            bool                  `json:"found"`
+	CompleteBatch    bool                  `json:"completeBatch"`
+	TotalPostsFound  int                   `json:"totalPostsFound"`
 	Batches          []UserPostsBoardBatch `json:"batches,omitempty"`
 	Board            string                `json:"board,omitempty"`
 	BoardDescription string                `json:"boardDescription,omitempty"`
@@ -52,11 +53,11 @@ type UserPostsStepResult struct {
 	SkippedErrors    int                   `json:"skippedErrors,omitempty"`
 }
 
-// SearchUserPostsStep searches one author's historical posts in parallel windows
-// of BatchSize (default 4) boards. Empty windows are skipped automatically up to
-// MaxBoardsPerStep. Within a window, if a single board bursts out >= BatchSize
-// posts (or cumulative posts reach >= BatchSize) or has additional pages, the
-// step stops there so the UI is never flooded with dozens of posts at once.
+// SearchUserPostsStep searches one author's historical posts strictly one board
+// at a time (no parallel fan-out). Empty boards are skipped automatically up to
+// MaxBoardsPerStep; once accumulated posts reach >= MinPosts (default 4) —
+// whether from a single board or summed across multiple boards — scanning stops
+// immediately and returns the collected batches.
 func (a *App) SearchUserPostsStep(ctx context.Context, req UserPostsStepRequest) (UserPostsStepResult, error) {
 	author := strings.TrimSpace(req.Author)
 	if author == "" {
@@ -65,19 +66,19 @@ func (a *App) SearchUserPostsStep(ctx context.Context, req UserPostsStepRequest)
 	if strings.HasPrefix(author, "IWhisper") {
 		return UserPostsStepResult{}, errors.New("匿名用户无公开历史发帖")
 	}
-	batchSize := req.BatchSize
-	if batchSize <= 0 {
-		batchSize = 4
+	minPosts := req.MinPosts
+	if minPosts <= 0 {
+		minPosts = 4
 	}
-	if batchSize > 8 {
-		batchSize = 8
+	if minPosts > 20 {
+		minPosts = 20
 	}
 	maxBoards := req.MaxBoardsPerStep
 	if maxBoards <= 0 {
-		maxBoards = 16
+		maxBoards = 10
 	}
-	if maxBoards > 32 {
-		maxBoards = 32
+	if maxBoards > 25 {
+		maxBoards = 25
 	}
 	pageSize := req.PageSize
 	if pageSize <= 0 {
@@ -112,6 +113,7 @@ func (a *App) SearchUserPostsStep(ctx context.Context, req UserPostsStepRequest)
 	if idx >= total {
 		return UserPostsStepResult{
 			Found:         false,
+			CompleteBatch: true,
 			NextCursor:    total,
 			NextBoardPage: 1,
 			ScannedBoards: total,
@@ -120,59 +122,11 @@ func (a *App) SearchUserPostsStep(ctx context.Context, req UserPostsStepRequest)
 		}, nil
 	}
 
+	var collected []UserPostsBoardBatch
+	totalFound := 0
 	checkedThisStep := 0
 	skippedErrors := 0
 	lastChecked := ""
-
-	// Continuation page (> 1) of a multi-page board runs alone first.
-	if page > 1 {
-		if err := requestCtx.Err(); err != nil {
-			return UserPostsStepResult{}, err
-		}
-		if sessionErr := a.ensureSessionCurrent(requestCtx, credential, generation); sessionErr != nil {
-			return UserPostsStepResult{}, sessionErr
-		}
-		brd := ordered[idx].Board
-		lastChecked = boardDisplayName(brd)
-		res, searchErr := a.forum.SearchArticles(requestCtx, forum.Search{
-			Board:  brd.Name,
-			Author: author,
-			Page:   forum.Page{Number: page, Size: pageSize},
-		})
-		if searchErr != nil {
-			if errors.Is(searchErr, context.Canceled) || errors.Is(searchErr, context.DeadlineExceeded) || errors.Is(searchErr, forum.ErrUnauthenticated) {
-				return UserPostsStepResult{}, searchErr
-			}
-			skippedErrors++
-			idx++
-			page = 1
-			checkedThisStep++
-		} else if len(res.Articles) > 0 {
-			batch := buildUserPostsBoardBatch(brd, page, res)
-			nextCursor := idx + 1
-			nextPage := 1
-			scanned := idx + 1
-			if page < batch.BoardTotalPages {
-				nextCursor = idx
-				nextPage = page + 1
-				scanned = idx
-			}
-			if sessionErr := a.ensureSessionCurrent(requestCtx, credential, generation); sessionErr != nil {
-				return UserPostsStepResult{}, sessionErr
-			}
-			return buildUserPostsStepResult([]UserPostsBoardBatch{batch}, nextCursor, nextPage, scanned, total, lastChecked, skippedErrors), nil
-		} else {
-			idx++
-			page = 1
-			checkedThisStep++
-		}
-	}
-
-	type probeOutcome struct {
-		board forum.Board
-		res   forum.SearchResults
-		err   error
-	}
 
 	for idx < total && checkedThisStep < maxBoards {
 		if err := requestCtx.Err(); err != nil {
@@ -182,94 +136,86 @@ func (a *App) SearchUserPostsStep(ctx context.Context, req UserPostsStepRequest)
 			return UserPostsStepResult{}, sessionErr
 		}
 
-		remainingBudget := maxBoards - checkedThisStep
-		windowLen := min(batchSize, min(total-idx, remainingBudget))
-		if windowLen <= 0 {
-			break
-		}
-		outcomes := make([]probeOutcome, windowLen)
-		var wg sync.WaitGroup
-		for k := 0; k < windowLen; k++ {
-			brd := ordered[idx+k].Board
-			wg.Add(1)
-			go func(slot int, b forum.Board) {
-				defer wg.Done()
-				res, searchErr := a.forum.SearchArticles(requestCtx, forum.Search{
-					Board:  b.Name,
-					Author: author,
-					Page:   forum.Page{Number: 1, Size: pageSize},
-				})
-				outcomes[slot] = probeOutcome{board: b, res: res, err: searchErr}
-			}(k, brd)
-		}
-		wg.Wait()
-
-		for _, out := range outcomes {
-			if out.err != nil && (errors.Is(out.err, context.Canceled) || errors.Is(out.err, context.DeadlineExceeded) || errors.Is(out.err, forum.ErrUnauthenticated)) {
-				return UserPostsStepResult{}, out.err
+		brd := ordered[idx].Board
+		lastChecked = boardDisplayName(brd)
+		res, searchErr := a.forum.SearchArticles(requestCtx, forum.Search{
+			Board:  brd.Name,
+			Author: author,
+			Page:   forum.Page{Number: page, Size: pageSize},
+		})
+		checkedThisStep++
+		if searchErr != nil {
+			if errors.Is(searchErr, context.Canceled) || errors.Is(searchErr, context.DeadlineExceeded) || errors.Is(searchErr, forum.ErrUnauthenticated) {
+				return UserPostsStepResult{}, searchErr
 			}
+			skippedErrors++
+			idx++
+			page = 1
+			continue
 		}
 
-		var collected []UserPostsBoardBatch
-		totalArticles := 0
-		nextCursor := idx + windowLen
-		nextPage := 1
-		scanned := idx + windowLen
-
-		for k, out := range outcomes {
-			lastChecked = boardDisplayName(out.board)
-			if out.err != nil {
-				skippedErrors++
-				continue
+		if len(res.Articles) > 0 {
+			batch := buildUserPostsBoardBatch(brd, page, res)
+			if len(batch.Articles) > 0 {
+				collected = append(collected, batch)
+				totalFound += len(batch.Articles)
 			}
-			if len(out.res.Articles) == 0 {
-				continue
+			if page < batch.BoardTotalPages {
+				page++
+			} else {
+				idx++
+				page = 1
 			}
-			batch := buildUserPostsBoardBatch(out.board, 1, out.res)
-			if len(batch.Articles) == 0 {
-				continue
-			}
-			collected = append(collected, batch)
-			totalArticles += len(batch.Articles)
-			if batch.BoardTotalPages > 1 {
-				nextCursor = idx + k
-				nextPage = 2
-				scanned = idx + k
+			if totalFound >= minPosts {
 				break
 			}
-			// Compare burst post count against batchSize (4): if a single board
-			// (or accumulated window hits) already yields >= 4 posts, stop here
-			// rather than dumping dozens of posts at once.
-			if totalArticles >= batchSize {
-				nextCursor = idx + k + 1
-				nextPage = 1
-				scanned = idx + k + 1
-				break
-			}
+			continue
 		}
 
-		if len(collected) > 0 {
-			if sessionErr := a.ensureSessionCurrent(requestCtx, credential, generation); sessionErr != nil {
-				return UserPostsStepResult{}, sessionErr
-			}
-			return buildUserPostsStepResult(collected, nextCursor, nextPage, scanned, total, lastChecked, skippedErrors), nil
-		}
-
-		idx += windowLen
-		checkedThisStep += windowLen
+		// Empty board: skip and advance to the next board sequentially.
+		idx++
+		page = 1
 	}
 
 	if sessionErr := a.ensureSessionCurrent(requestCtx, credential, generation); sessionErr != nil {
 		return UserPostsStepResult{}, sessionErr
 	}
+
+	scanned := idx
+	hasMore := idx < total
+	complete := totalFound >= minPosts || !hasMore
+
+	if len(collected) > 0 {
+		first := collected[0]
+		return UserPostsStepResult{
+			Found:            true,
+			CompleteBatch:    complete,
+			TotalPostsFound:  totalFound,
+			Batches:          collected,
+			Board:            first.Board,
+			BoardDescription: first.BoardDescription,
+			BoardPage:        first.BoardPage,
+			BoardTotalPages:  first.BoardTotalPages,
+			Articles:         first.Articles,
+			NextCursor:       idx,
+			NextBoardPage:    page,
+			ScannedBoards:    scanned,
+			TotalBoards:      total,
+			LastCheckedBoard: lastChecked,
+			HasMore:          hasMore,
+			SkippedErrors:    skippedErrors,
+		}, nil
+	}
 	return UserPostsStepResult{
 		Found:            false,
+		CompleteBatch:    complete,
+		TotalPostsFound:  0,
 		NextCursor:       idx,
-		NextBoardPage:    1,
-		ScannedBoards:    idx,
+		NextBoardPage:    page,
+		ScannedBoards:    scanned,
 		TotalBoards:      total,
 		LastCheckedBoard: lastChecked,
-		HasMore:          idx < total,
+		HasMore:          hasMore,
 		SkippedErrors:    skippedErrors,
 	}, nil
 }
@@ -304,31 +250,6 @@ func buildUserPostsBoardBatch(brd forum.Board, page int, res forum.SearchResults
 		BoardPage:        page,
 		BoardTotalPages:  totalPages,
 		Articles:         articles,
-	}
-}
-
-func buildUserPostsStepResult(
-	batches []UserPostsBoardBatch,
-	nextCursor, nextPage, scanned, total int,
-	lastChecked string,
-	skippedErrors int,
-) UserPostsStepResult {
-	first := batches[0]
-	return UserPostsStepResult{
-		Found:            true,
-		Batches:          batches,
-		Board:            first.Board,
-		BoardDescription: first.BoardDescription,
-		BoardPage:        first.BoardPage,
-		BoardTotalPages:  first.BoardTotalPages,
-		Articles:         first.Articles,
-		NextCursor:       nextCursor,
-		NextBoardPage:    nextPage,
-		ScannedBoards:    scanned,
-		TotalBoards:      total,
-		LastCheckedBoard: lastChecked,
-		HasMore:          nextCursor < total,
-		SkippedErrors:    skippedErrors,
 	}
 }
 

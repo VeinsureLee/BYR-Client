@@ -1,8 +1,5 @@
 package cn.byr.bbs.byrclient
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -10,23 +7,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
-
-/** How far a newly revealed page starts from, and how long it takes to settle. */
-private val EntryShift = 20.dp
-private const val EntryMillis = 160
 
 /**
  * The root pager's live offset, in pages: `0.5` means the first and second root
@@ -39,53 +28,30 @@ internal val RootPagerOffset = SemanticsPropertyKey<Float>("RootPagerOffset")
 
 /** Horizontal travel that counts as a committed swipe, and the edge band a
  *  back/forward swipe must start from when [forumHorizontalSwipe] is edge-only. */
-private val SwipeCommitDistance = 64.dp
+private val SwipeCommitDistance = 56.dp
 internal val DetailEdgeSwipeBand = 36.dp
-private const val HorizontalDominance = 1.25f
+private const val HorizontalDominance = 1.2f
 
 /**
- * Paints one destination inside a fixed, opaque frame. The frame and the
- * background never move; only the freshly revealed page's content shifts from
- * [direction] * 20dp back to rest. [entryId] changes whenever a new page is
- * revealed, so the same page replayed through the same direction animates
- * again, while ordinary recompositions keep the settled offset.
- *
- * [Animatable] scales its duration by the system animator duration scale, so
- * "remove animations" still switches instantly without reading any setting.
+ * Clipped, opaque host container for navigation content. Individual push/pop
+ * slide transitions are driven directly by NavHost so incoming and outgoing
+ * pages glide smoothly in parallax without fading.
  */
 @Composable
 internal fun NavigationFrame(
-    entryId: String?,
-    direction: Int,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val density = LocalDensity.current
-    val shift = remember(entryId) {
-        Animatable(direction * with(density) { EntryShift.toPx() })
-    }
-    LaunchedEffect(shift) {
-        if (shift.value == 0f) return@LaunchedEffect
-        shift.animateTo(0f, tween(EntryMillis, easing = FastOutSlowInEasing))
-    }
     Box(modifier.fillMaxSize().clipToBounds().background(MaterialTheme.colorScheme.background)) {
-        Box(Modifier.fillMaxSize().graphicsLayer { translationX = shift.value }) {
-            content()
-        }
+        content()
     }
 }
 
 /**
  * Swipes a forum page sideways: [onLeft] when the finger travels left,
  * [onRight] when it travels right. With [edgeOnly] a left swipe must start in
- * the rightmost 44dp and a right swipe in the leftmost 44dp, so reading
- * gestures in the body stay untouched.
- *
- * The gesture is only claimed once the pointer has passed touch slop, moved
- * horizontally by more than 1.25x the vertical travel, and a callback exists
- * for that direction. Until then nothing is consumed: vertical scrolling, text
- * selection and multi-touch all win. A claim consumes the remaining moves and
- * fires once, on lift, when the net travel reaches 64dp.
+ * the rightmost [DetailEdgeSwipeBand] and a right swipe in the leftmost band,
+ * so reading gestures in the body stay untouched.
  */
 internal fun Modifier.forumHorizontalSwipe(
     entryId: String?,
@@ -110,7 +76,7 @@ internal fun Modifier.forumHorizontalSwipe(
                 var lifted = false
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Main)
-                    if (event.changes.size != 1) break // second finger: leave it alone
+                    if (event.changes.size != 1) break
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (!change.pressed) {
                         lifted = true

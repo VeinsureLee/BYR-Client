@@ -3,7 +3,7 @@ package application
 import (
 	"context"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/VeinsureLee/BYR-Client/core/forum"
@@ -12,15 +12,14 @@ import (
 
 type stepScanForum struct {
 	ForumClient
-	mu           sync.Mutex
-	calls        []string
-	sectionCalls int
+	calls         []string
+	sectionCalls  int
+	inFlight      int32
+	maxConcurrent int32
 }
 
 func (f *stepScanForum) Sections(context.Context) (forum.SectionList, error) {
-	f.mu.Lock()
 	f.sectionCalls++
-	f.mu.Unlock()
 	return forum.SectionList{
 		Sections: forum.List[forum.Section]{{Name: "0", Description: "主分区"}},
 	}, nil
@@ -32,30 +31,40 @@ func (f *stepScanForum) Section(_ context.Context, _ string) (forum.Section, err
 		Description: "主分区",
 		Boards: forum.List[forum.Board]{
 			{Name: "EmptyOne", Description: "空版一", PostTodayCount: 100},
-			{Name: "EmptyTwo", Description: "空版二", PostTodayCount: 90},
-			{Name: "HitBoardA", Description: "命中版甲", PostTodayCount: 80},
-			{Name: "EmptyThree", Description: "空版三", PostTodayCount: 70},
+			{Name: "SparseA", Description: "稀疏甲", PostTodayCount: 90},
+			{Name: "EmptyTwo", Description: "空版二", PostTodayCount: 80},
+			{Name: "SparseB", Description: "稀疏乙", PostTodayCount: 70},
 			{Name: "BurstBoard", Description: "爆发版", PostTodayCount: 60},
-			{Name: "HitBoardB", Description: "命中版乙", PostTodayCount: 50},
+			{Name: "TailBoard", Description: "末尾版", PostTodayCount: 50},
 		},
 	}, nil
 }
 
 func (f *stepScanForum) SearchArticles(_ context.Context, s forum.Search) (forum.SearchResults, error) {
-	f.mu.Lock()
+	cur := atomic.AddInt32(&f.inFlight, 1)
+	if cur > atomic.LoadInt32(&f.maxConcurrent) {
+		atomic.StoreInt32(&f.maxConcurrent, cur)
+	}
+	defer atomic.AddInt32(&f.inFlight, -1)
+
 	f.calls = append(f.calls, s.Board)
-	f.mu.Unlock()
 	switch s.Board {
-	case "HitBoardA":
-		if s.Page.Number == 1 {
-			return forum.SearchResults{
-				Pagination: forum.Pagination{CurrentPage: 1, TotalPages: 2, TotalItems: 2},
-				Articles:   forum.List[forum.Article]{{ID: "10", GroupID: "10", Title: "甲版第一页"}},
-			}, nil
-		}
+	case "SparseA":
 		return forum.SearchResults{
-			Pagination: forum.Pagination{CurrentPage: 2, TotalPages: 2, TotalItems: 2},
-			Articles:   forum.List[forum.Article]{{ID: "11", GroupID: "11", Title: "甲版第二页"}},
+			Pagination: forum.Pagination{CurrentPage: 1, TotalPages: 1, TotalItems: 2},
+			Articles: forum.List[forum.Article]{
+				{ID: "10", GroupID: "10", Title: "甲版一"},
+				{ID: "11", GroupID: "11", Title: "甲版二"},
+			},
+		}, nil
+	case "SparseB":
+		return forum.SearchResults{
+			Pagination: forum.Pagination{CurrentPage: 1, TotalPages: 1, TotalItems: 3},
+			Articles: forum.List[forum.Article]{
+				{ID: "20", GroupID: "20", Title: "乙版一"},
+				{ID: "21", GroupID: "21", Title: "乙版二"},
+				{ID: "22", GroupID: "22", Title: "乙版三"},
+			},
 		}, nil
 	case "BurstBoard":
 		return forum.SearchResults{
@@ -68,17 +77,17 @@ func (f *stepScanForum) SearchArticles(_ context.Context, s forum.Search) (forum
 				{ID: "35", GroupID: "35", Title: "爆发五"},
 			},
 		}, nil
-	case "HitBoardB":
+	case "TailBoard":
 		return forum.SearchResults{
 			Pagination: forum.Pagination{CurrentPage: 1, TotalPages: 1, TotalItems: 1},
-			Articles:   forum.List[forum.Article]{{ID: "20", GroupID: "20", Title: "乙版帖子"}},
+			Articles:   forum.List[forum.Article]{{ID: "40", GroupID: "40", Title: "末尾帖"}},
 		}, nil
 	default:
 		return forum.SearchResults{}, nil
 	}
 }
 
-func TestSearchUserPostsStepFourBoardParallelAndBurstCap(t *testing.T) {
+func TestSearchUserPostsStepSequentialStopsAtFourPosts(t *testing.T) {
 	store, err := local.Open(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -96,67 +105,61 @@ func TestSearchUserPostsStepFourBoardParallelAndBurstCap(t *testing.T) {
 	app.generation = 1
 	app.mu.Unlock()
 
-	// Step 1 scans the first 4 boards [EmptyOne, EmptyTwo, HitBoardA, EmptyThree] in parallel,
-	// returns HitBoardA page 1, and pauses at HitBoardA page 2 without touching BurstBoard yet.
+	// Step 1: scans strictly 1-by-1: EmptyOne (0), SparseA (2), EmptyTwo (0), SparseB (3 -> total 5 >= 4).
+	// Must stop immediately without touching BurstBoard or TailBoard!
 	step1, err := app.SearchUserPostsStep(context.Background(), UserPostsStepRequest{
-		Author: "alice", Cursor: 0, BoardPage: 1, BatchSize: 4, MaxBoardsPerStep: 16,
+		Author: "alice", Cursor: 0, BoardPage: 1, MinPosts: 4, MaxBoardsPerStep: 10,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !step1.Found || len(step1.Batches) != 1 || step1.Board != "HitBoardA" || step1.Articles[0].Title != "甲版第一页" {
-		t.Fatalf("unexpected step1: %+v", step1)
+	if !step1.Found || !step1.CompleteBatch || step1.TotalPostsFound != 5 || len(step1.Batches) != 2 {
+		t.Fatalf("expected 2 batches totaling 5 posts: %+v", step1)
 	}
-	if step1.NextCursor != 2 || step1.NextBoardPage != 2 || !step1.HasMore {
-		t.Fatalf("expected step1 to advance to HitBoardA page 2: %+v", step1)
+	if step1.Batches[0].Board != "SparseA" || step1.Batches[1].Board != "SparseB" {
+		t.Fatalf("unexpected batch order: %+v", step1.Batches)
+	}
+	if strings.Join(mock.calls, ",") != "EmptyOne,SparseA,EmptyTwo,SparseB" {
+		t.Fatalf("must scan sequentially and stop at >=4 posts, calls=%v", mock.calls)
+	}
+	if mock.maxConcurrent != 1 {
+		t.Fatalf("must stay single-request sequential, maxConcurrent=%d", mock.maxConcurrent)
 	}
 
-	// Step 2 continues HitBoardA page 2, then advances to index 3 (EmptyThree).
+	// Step 2: BurstBoard alone returns 5 >= 4 posts -> stops immediately before TailBoard!
 	step2, err := app.SearchUserPostsStep(context.Background(), UserPostsStepRequest{
-		Author: "alice", Cursor: step1.NextCursor, BoardPage: step1.NextBoardPage, BatchSize: 4, MaxBoardsPerStep: 16,
+		Author: "alice", Cursor: step1.NextCursor, BoardPage: step1.NextBoardPage, MinPosts: 4, MaxBoardsPerStep: 10,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !step2.Found || step2.Board != "HitBoardA" || step2.Articles[0].Title != "甲版第二页" || step2.NextCursor != 3 || step2.NextBoardPage != 1 {
-		t.Fatalf("unexpected step2: %+v", step2)
+	if !step2.Found || !step2.CompleteBatch || len(step2.Batches) != 1 || step2.Batches[0].Board != "BurstBoard" || step2.TotalPostsFound != 5 {
+		t.Fatalf("expected BurstBoard alone: %+v", step2)
+	}
+	if !step2.HasMore || step2.NextCursor != 5 {
+		t.Fatalf("expected cursor 5 with TailBoard remaining: %+v", step2)
 	}
 
-	// Step 3 scans [EmptyThree, BurstBoard, HitBoardB]. BurstBoard yields 5 >= 4 posts,
-	// so step 3 stops right after BurstBoard (nextCursor = 5) instead of also dumping HitBoardB!
+	// Step 3: TailBoard returns 1 post and finishes all boards (HasMore=false).
 	step3, err := app.SearchUserPostsStep(context.Background(), UserPostsStepRequest{
-		Author: "alice", Cursor: step2.NextCursor, BoardPage: step2.NextBoardPage, BatchSize: 4, MaxBoardsPerStep: 16,
+		Author: "alice", Cursor: step2.NextCursor, BoardPage: step2.NextBoardPage, MinPosts: 4, MaxBoardsPerStep: 10,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !step3.Found || len(step3.Batches) != 1 || step3.Board != "BurstBoard" || len(step3.Articles) != 5 {
-		t.Fatalf("expected BurstBoard alone due to >=4 cap, got: %+v", step3)
-	}
-	if step3.NextCursor != 5 || !step3.HasMore {
-		t.Fatalf("expected nextCursor=5 hasMore=true, got: %+v", step3)
-	}
-
-	// Step 4 fetches remaining HitBoardB and terminates cleanly.
-	step4, err := app.SearchUserPostsStep(context.Background(), UserPostsStepRequest{
-		Author: "alice", Cursor: step3.NextCursor, BoardPage: step3.NextBoardPage, BatchSize: 4, MaxBoardsPerStep: 16,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !step4.Found || step4.Board != "HitBoardB" || step4.HasMore {
-		t.Fatalf("unexpected step4: %+v", step4)
+	if !step3.Found || step3.HasMore || step3.Batches[0].Board != "TailBoard" {
+		t.Fatalf("unexpected step3: %+v", step3)
 	}
 
 	// Refresh=true forces structure reload.
 	beforeSections := mock.sectionCalls
 	if _, err := app.SearchUserPostsStep(context.Background(), UserPostsStepRequest{
-		Author: "alice", Cursor: 0, BoardPage: 1, BatchSize: 4, Refresh: true,
+		Author: "alice", Cursor: 0, BoardPage: 1, MinPosts: 4, Refresh: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if mock.sectionCalls <= beforeSections {
-		t.Fatalf("expected Refresh=true to reload section structure (before=%d after=%d)", beforeSections, mock.sectionCalls)
+		t.Fatalf("expected Refresh=true to reload section structure")
 	}
 
 	if _, err := app.SearchUserPostsStep(context.Background(), UserPostsStepRequest{Author: "IWhisper123"}); err == nil {

@@ -80,6 +80,7 @@ func OpenWithAI(baseURL, stateDir string, storage CredentialStorage, aiStorage C
 		Credentials:  credentials,
 		AISecrets:    aiSecrets,
 		AIHistory:    &fileAIHistoryStore{root: filepath.Join(stateDir, "ai-history")},
+		AIMemory:     &fileAIMemoryStore{root: filepath.Join(stateDir, "ai-memory")},
 		AIHTTPClient: client,
 		AIAllowLocal: baseURL != "",
 	})

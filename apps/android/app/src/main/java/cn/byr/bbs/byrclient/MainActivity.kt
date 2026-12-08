@@ -12,15 +12,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -80,13 +80,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -94,7 +92,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -232,13 +229,14 @@ internal val LocalSearchBottomNav = staticCompositionLocalOf<SearchBottomNavCont
  *  not turn a horizontal drag into a back/forward navigation. */
 private val swipeExcludedPages = setOf("compose", "mailCompose", "media", "login")
 
+private val SlideTransitionEasing = CubicBezierEasing(0.2f, 0.9f, 0.2f, 1f)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
     val activity = androidx.activity.compose.LocalActivity.current ?: return
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
-    val foregroundEntryId = rememberUpdatedState(entry?.id)
     val destination = entry?.destination?.route
     // Root modules live in one horizontally paged destination, so a drag shows
     // the outgoing and incoming pages side by side and settles on whichever
@@ -280,7 +278,7 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
         // A side tab returns to the first root page before the app itself can
         // be exited, matching the reading direction of the pager.
         if (pagerState.currentPage != 0) {
-            scope.launch { pagerState.animateScrollToPage(0) }
+            scope.launch { pagerState.animateScrollToPage(0, animationSpec = tween(240, easing = SlideTransitionEasing)) }
             return@BackHandler
         }
         val now = android.os.SystemClock.elapsedRealtime()
@@ -288,28 +286,6 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
         lastBack = now
     }
     val back: () -> Unit = { nav.popBackStack() }
-
-    // Direction of the shift the next page plays: +1 enters from the right,
-    // -1 from the left, 0 appears in place. User events set the pending value
-    // themselves (a bottom-bar tap explicitly passes 0); a step with no event
-    // behind it is the system Back button leaving a detail page.
-    var pendingDirection by remember { mutableStateOf<Int?>(null) }
-    var previousEntryId by remember { mutableStateOf<String?>(entry?.id) }
-    var previousWasDetail by remember { mutableStateOf(destination == DetailRoute) }
-    val direction = remember(entry?.id) {
-        pendingDirection ?: when {
-            previousEntryId == null -> 0
-            previousWasDetail -> -1
-            else -> 0
-        }
-    }
-    SideEffect {
-        if (entry?.id != previousEntryId) {
-            pendingDirection = null
-            previousEntryId = entry?.id
-            previousWasDetail = destination == DetailRoute
-        }
-    }
 
     val open: (Route) -> Unit = { route ->
         val currentEntry = nav.currentBackStackEntry
@@ -319,25 +295,13 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
         } else if (route.page == "thread" && route.target.startsWith("board:") && currentRoute.page == "thread" &&
             currentEntry?.destination?.route == DetailRoute
         ) {
-            // Wide-screen sibling selection replaces the open thread instead of
-            // stacking a second reader; the board pane position lives in target.
-            pendingDirection = 1
             nav.navigate("screen/" + route.encode()) {
                 popUpTo(currentEntry.destination.id) { inclusive = true }
             }
         } else {
-            // All detail screens share one destination, so launchSingleTop would
-            // collapse a drill-down (for example conversation -> composer) into
-            // one entry and make Back skip a level.
-            pendingDirection = 1
             nav.navigate("screen/" + route.encode())
         }
     }
-    // A bottom-bar tap jumps the pager to that root page and slides the pages
-    // across, so the movement is the same as dragging halfway and letting go.
-    // From a detail page the bar first returns to the root stack in place; the
-    // frame is not asked to slide, because the destination change is not a
-    // reading step. Starting a new pager animation cancels the previous one.
     val showTab: (Route) -> Unit = { item ->
         searchNavRevealed = false
         if (item.page == "compose") {
@@ -346,19 +310,20 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
             val target = swipeTabs.indexOfFirst { it.route.page == item.page }
             if (target >= 0) {
                 if (destination != RootsRoute) {
-                    pendingDirection = 0
                     nav.popBackStack(RootsRoute, inclusive = false)
                     scope.launch { pagerState.scrollToPage(target) }
                 } else if (target != pagerState.currentPage) {
-                    // The pager animates the two pages itself; the frame must
-                    // not also shift, so no pending direction is left behind.
-                    pendingDirection = null
-                    scope.launch { pagerState.animateScrollToPage(target) }
+                    scope.launch {
+                        pagerState.animateScrollToPage(
+                            target,
+                            animationSpec = tween(240, easing = SlideTransitionEasing),
+                        )
+                    }
                 }
             }
         }
     }
-    val closeWithBackSwipe: () -> Unit = { pendingDirection = -1; back() }
+    val closeWithBackSwipe: () -> Unit = { back() }
     val toolbar = remember { ReadingToolbarRegistry() }
     // Only picture routes (neither an attachment nor an announced audio link)
     // hide the app bar for the full-screen viewer; audio and attachment pages
@@ -376,11 +341,7 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
                         title = current.label.ifBlank { "BYR Client" },
                         onBack = if (hasBottomBar) null else back,
                         actions = {
-                            // Look the action up by the route that is current
-                            // right now, so a wide-screen board pane cannot
-                            // answer for the thread beside it.
-                            val action = toolbar.actionFor(current)
-                            if (action != null) ReadingToolbarActionButton(action)
+                            ReadingToolbarSlot(toolbar, current)
                         },
                     )
                 }
@@ -388,8 +349,8 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
             bottomBar = {
                 AnimatedVisibility(
                     visible = showBottomBar,
-                    enter = slideInVertically(tween(180)) { it } + fadeIn(tween(140)),
-                    exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120)),
+                    enter = slideInVertically(tween(200, easing = SlideTransitionEasing)) { it },
+                    exit = slideOutVertically(tween(180, easing = SlideTransitionEasing)) { it },
                 ) {
                     Column(
                         Modifier.pointerInput(current.page) {
@@ -442,8 +403,6 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
             val swipeBack = destination == DetailRoute &&
                 current.page !in swipeExcludedPages && !keyboardVisible
             NavigationFrame(
-                entryId = entry?.id,
-                direction = direction,
                 modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
                     .forumHorizontalSwipe(
                         entryId = entry?.id,
@@ -456,29 +415,25 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
                     navController = nav,
                     startDestination = RootsRoute,
                     modifier = Modifier.fillMaxSize(),
-                    // Root modules page themselves; a detail push shifts the
-                    // whole frame instead of fading the two screens together.
-                    enterTransition = { EnterTransition.None },
-                    exitTransition = { ExitTransition.None },
-                    popEnterTransition = { EnterTransition.None },
-                    popExitTransition = { ExitTransition.None },
+                    // Crisp, opaque horizontal parallax slides with zero alpha fade.
+                    enterTransition = {
+                        slideInHorizontally(tween(250, easing = SlideTransitionEasing)) { it }
+                    },
+                    exitTransition = {
+                        slideOutHorizontally(tween(250, easing = SlideTransitionEasing)) { -(it * 0.25f).toInt() }
+                    },
+                    popEnterTransition = {
+                        slideInHorizontally(tween(230, easing = SlideTransitionEasing)) { -(it * 0.25f).toInt() }
+                    },
+                    popExitTransition = {
+                        slideOutHorizontally(tween(230, easing = SlideTransitionEasing)) { it }
+                    },
                 ) {
-                    composable(RootsRoute) { screen ->
-                        ForegroundDestination(screen.id, foregroundEntryId) {
-                            // A root page leaves composition once it scrolls
-                            // out of the viewport. Remember its saveable state
-                            // under its own key so the search text, a module
-                            // choice or a list position comes back unchanged
-                            // instead of resetting after a swipe.
+                    composable(RootsRoute) {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                             val pageStates = rememberSaveableStateHolder()
                             HorizontalPager(
                                 state = pagerState,
-                                // A page composes the moment it starts entering
-                                // the viewport, so a drag still reveals the real
-                                // neighbour while the resting pages stay
-                                // uncomposed: no background tab fetches data in
-                                // the middle of another screen. Saveable state
-                                // below restores a left page when it returns.
                                 beyondViewportPageCount = 0,
                                 userScrollEnabled = !keyboardVisible,
                                 key = { index -> swipeTabs[index].route.page },
@@ -492,21 +447,14 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
                                     }
                                 }
                             }
-                            // The pager draws its pages side by side and
-                            // shifts them at draw time, so a page's semantics
-                            // bounds stay at rest mid-drag. Publish the live
-                            // offset instead, so the regression can prove a
-                            // half swipe really reveals both pages.
                             PagerOffsetProbe(pagerState)
                         }
                     }
                     composable(DetailRoute) { screen ->
                         val route = Route.decode(screen.arguments?.getString("entry"))
-                        ForegroundDestination(screen.id, foregroundEntryId) {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                             when {
                                 route.page == "login" -> LoginScreen(model)
-                                // The picture viewer and sniffed audio scene own the
-                                // whole frame and paint their own return action.
                                 route.page in readingPages -> ReadingScreen(route, model, open)
                                 else -> FlowScreen(route, model, open, back)
                             }
@@ -614,26 +562,6 @@ private fun CompactTopBar(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
-}
-
-/**
- * Keeps every destination composed (so its saveable state and scroll position
- * survive) but lets only the entry on top of the back stack paint. During a
- * tab swap the outgoing and incoming pages would otherwise draw the same frame
- * while NavigationFrame shifts them.
- */
-@Composable
-private fun ForegroundDestination(
-    id: String,
-    activeId: State<String?>,
-    content: @Composable () -> Unit,
-) {
-    Box(
-        Modifier.fillMaxSize().drawWithContent {
-            val shown = activeId.value
-            if (shown == null || shown == id) drawContent()
-        },
-    ) { content() }
 }
 
 @Composable

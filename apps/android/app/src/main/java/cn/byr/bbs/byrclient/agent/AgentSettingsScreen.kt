@@ -50,7 +50,7 @@ import org.json.JSONObject
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun FlowAISettings(model: ForumViewModel) {
+internal fun FlowAISettings(model: ForumViewModel, open: (Route) -> Unit) {
     val settings by model.aiSettings.collectAsState()
     val action = rememberFlowAction()
     val extendedColors = LocalForumColors.current
@@ -95,6 +95,13 @@ internal fun FlowAISettings(model: ForumViewModel) {
 
     FlowPage {
         FlowFeedback(action)
+
+        FlowCard(
+            title = "AI 记忆与偏好设置",
+            subtitle = "管理长期记忆、跨对话历史记忆、回答风格、常看版面与自定义提示词",
+            tag = "ai-open-memory",
+            onClick = { open(Route("aiMemory", "AI 记忆与偏好")) },
+        )
 
         // Provider selector + per-provider API Key & Model configuration
         Surface(
@@ -337,7 +344,7 @@ internal fun FlowAISettings(model: ForumViewModel) {
             }
         }
 
-        // External Web Search configuration (Requirement 4 - Option A)
+        // External Web Search configuration
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surface,

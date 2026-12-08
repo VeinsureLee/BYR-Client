@@ -37,6 +37,7 @@ type Options struct {
 	ForumFactory ForumFactory
 	AISecrets    AISecretStore
 	AIHistory    AIHistoryStore
+	AIMemory     AIMemoryStore
 	AIHTTPClient *http.Client
 	AIAllowLocal bool
 }
@@ -49,6 +50,7 @@ type App struct {
 	credentials  CredentialStore
 	aiSecrets    AISecretStore
 	aiHistory    AIHistoryStore
+	aiMemory     AIMemoryStore
 	aiClient     *aihttp.Client
 	aiStructMu   sync.Mutex
 	aiStruct     *cachedStructure
@@ -73,6 +75,7 @@ func New(o Options) (*App, error) {
 		credentials:  o.Credentials,
 		aiSecrets:    o.AISecrets,
 		aiHistory:    o.AIHistory,
+		aiMemory:     o.AIMemory,
 		aiClient:     aihttp.NewClient(aihttp.ClientOptions{HTTPClient: o.AIHTTPClient, AllowLocal: o.AIAllowLocal}),
 		historyEpoch: make(map[string]uint64),
 	}

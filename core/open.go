@@ -17,6 +17,7 @@ type Options struct {
 	Credentials  application.CredentialStore
 	AISecrets    application.AISecretStore
 	AIHistory    application.AIHistoryStore
+	AIMemory     application.AIMemoryStore
 	AIHTTPClient *http.Client
 	AIAllowLocal bool
 }
@@ -40,6 +41,7 @@ func Open(ctx context.Context, options Options) (*application.App, error) {
 		ForumFactory: factory,
 		AISecrets:    options.AISecrets,
 		AIHistory:    options.AIHistory,
+		AIMemory:     options.AIMemory,
 		AIHTTPClient: options.AIHTTPClient,
 		AIAllowLocal: options.AIAllowLocal,
 	})
