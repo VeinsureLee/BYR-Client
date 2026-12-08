@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-scheme="byr-blue">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BYR Client — 北邮人论坛跨平台客户端</title>
+  <meta name="description" content="北邮人论坛跨平台客户端：共享纯 Go 业务核心，搭配 MyGo 桌面端与 Kotlin + Jetpack Compose 原生 Android 端。" />
+  <link rel="icon" type="image/png" href="./assets/icon.png" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script>
+    (function () {
+      try {
+        var savedScheme = localStorage.getItem("byr_site_scheme");
+        var savedMode = localStorage.getItem("byr_site_mode");
+        var validSchemes = ["byr-blue", "pine", "plum", "nailong-yellow"];
+        if (savedScheme && validSchemes.indexOf(savedScheme) !== -1) {
+          document.documentElement.setAttribute("data-scheme", savedScheme);
+        }
+        var dark = savedMode === "dark" || (!savedMode && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top" aria-label="BYR Client 首页">
+        <img class="brand-icon" src="./assets/icon.png" alt="BYR Client 图标" width="28" height="28" />
+        <span class="brand-name">BYR Client</span>
+        <span class="version-pill" id="nav-version">v0.6.4</span>
+      </a>
+
+      <nav class="nav-links" aria-label="页面导航">
+        <a href="#showcase">客户端</a>
+        <a href="#features">特性</a>
+        <a href="#download">下载</a>
+        <a href="#architecture">架构</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="scheme-switcher" role="group" aria-label="配色方案">
+          <button type="button" class="swatch" data-scheme-btn="byr-blue" title="北邮蓝" aria-label="切换北邮蓝主题"></button>
+          <button type="button" class="swatch" data-scheme-btn="pine" title="松针绿" aria-label="切换松针绿主题"></button>
+          <button type="button" class="swatch" data-scheme-btn="plum" title="暮紫" aria-label="切换暮紫主题"></button>
+          <button type="button" class="swatch" data-scheme-btn="nailong-yellow" title="奶龙黄" aria-label="切换奶龙黄主题"></button>
+        </div>
+        <button type="button" class="icon-btn" id="mode-toggle" title="切换深浅色" aria-label="切换深浅色">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path>
+          </svg>
+        </button>
+        <a class="icon-btn" href="https://github.com/VeinsureLee/BYR-Client" target="_blank" rel="noopener noreferrer" title="GitHub 仓库" aria-label="访问 GitHub 仓库">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.8 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.41-5.27 5.69.41.36.78 1.07.78 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+          </svg>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero container reveal">
+      <div class="hero-badge">
+        <span class="dot"></span>
+        <span>开源跨平台 · 共享 Go 核心 · <strong id="hero-version">v0.6.4</strong></span>
+      </div>
+      <h1>简洁克制的<br />北邮人论坛客户端</h1>
+      <p class="hero-lead">
+        一套纯 Go 业务核心驱动桌面端（MyGo）与原生 Android 端（Kotlin + Jetpack Compose）。
+        专注论坛阅读、聊天式私信、全站搜索与多账号管理。
+      </p>
+      <div class="hero-cta">
+        <a class="btn btn-primary" id="primary-download-btn" href="#download">
+          <span id="primary-download-label">下载 v0.6.4</span>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 4v12m0 0l-5-5m5 5l5-5M5 20h14"></path>
+          </svg>
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/VeinsureLee/BYR-Client/releases" target="_blank" rel="noopener noreferrer">
+          查看全部版本
+        </a>
+        <a class="btn btn-ghost" href="https://github.com/VeinsureLee/BYR-Client" target="_blank" rel="noopener noreferrer">
+          GitHub 源码
+        </a>
+      </div>
+      <div class="hero-meta">
+        <span>Windows · macOS · Linux · Android</span>
+        <span class="sep">·</span>
+        <span id="theme-status">当前配色：北邮蓝</span>
+      </div>
+    </section>
+
+    <section class="section container reveal" id="showcase">
+      <div class="section-head">
+        <h2>多端一致，各自原生</h2>
+        <p>桌面与移动端共享同一套协议与业务规则，界面交互分别贴合键鼠阅读与触屏操作。</p>
+      </div>
+
+      <div class="tabs-bar" role="tablist" aria-label="客户端视图切换">
+        <div class="tabs-indicator" aria-hidden="true"></div>
+        <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" aria-controls="panel-desktop" id="tab-desktop" data-tab="desktop">
+          桌面端 · MyGo
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-android" id="tab-android" data-tab="android">
+          Android · Compose
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-core" id="tab-core" data-tab="core">
+          共享核心 · Go
+        </button>
+      </div>
+
+      <div class="tab-panels">
+        <!-- Desktop Panel -->
+        <article class="tab-panel is-active" role="tabpanel" id="panel-desktop" aria-labelledby="tab-desktop">
+          <div class="showcase-grid">
+            <div class="preview-frame desktop-frame" aria-hidden="true">
+              <div class="win-bar">
+                <span class="win-dots"><i></i><i></i><i></i></span>
+                <span class="win-title">BYR Client — 今日十大</span>
+                <span class="win-pill">桌面分栏</span>
+              </div>
+              <div class="desktop-body">
+                <div class="desktop-sidebar">
+                  <div class="side-item is-selected">今日十大</div>
+                  <div class="side-item">时间线</div>
+                  <div class="side-item">收藏版面</div>
+                  <div class="side-item">全部分区</div>
+                  <div class="side-item">全站搜索</div>
+                  <div class="side-item">站内私信</div>
+                </div>
+                <div class="desktop-list">
+                  <div class="mock-row is-selected">
+                    <div class="mock-title">春招实习经验与面试复盘整理</div>
+                    <div class="mock-sub">Job · 回复 128 · 刚刚</div>
+                  </div>
+                  <div class="mock-row">
+                    <div class="mock-title">校园樱花季摄影分享与机位推荐</div>
+                    <div class="mock-sub">Photo · 回复 64 · 12 分钟前</div>
+                  </div>
+                  <div class="mock-row">
+                    <div class="mock-title">研究生实验室选导师注意事项</div>
+                    <div class="mock-sub">AimGraduate · 回复 49 · 1 小时前</div>
+                  </div>
+                </div>
+                <div class="desktop-reader">
+                  <div class="mock-reader-head">春招实习经验与面试复盘整理</div>
+                  <div class="mock-reader-meta">楼主 · 1 楼 · Job 版面</div>
+                  <div class="mock-line w-100"></div>
+                  <div class="mock-line w-90"></div>
+                  <div class="mock-line w-75"></div>
+                  <div class="mock-card-quote">支持图文混排、附件下载、快捷回复与按账号独立保存草稿。</div>
+                </div>
+              </div>
+            </div>
+            <div class="showcase-copy">
+              <h3>为宽屏与键鼠设计的桌面阅读</h3>
+              <ul class="bullet-list">
+                <li><strong>响应式分栏阅读</strong>：窗口拉宽自动展开目录与正文双栏，保持舒适的可读行宽。</li>
+                <li><strong>常驻快捷私信栏</strong>：会话底部直接输入发送，草稿按账号与联系人隔离。</li>
+                <li><strong>系统级凭据安全</strong>：对接 Windows Credential Manager、macOS Keychain 与 Linux Secret Service。</li>
+                <li><strong>完整论坛操作</strong>：十大、时间线、收藏、发帖编辑、附件、投票、点赞与全站标题搜索。</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- Android Panel -->
+        <article class="tab-panel" role="tabpanel" id="panel-android" aria-labelledby="tab-android" hidden>
+          <div class="showcase-grid">
+            <div class="preview-frame phone-wrap" aria-hidden="true">
+              <div class="phone-frame">
+                <div class="phone-top">
+                  <span>← 站内私信</span>
+                  <span class="phone-tag">Compose</span>
+                </div>
+                <div class="phone-chat">
+                  <div class="bubble-row">
+                    <span class="avatar">B</span>
+                    <div class="bubble">明天的组会材料已经传到网盘了，记得查收~</div>
+                  </div>
+                  <div class="bubble-row is-mine">
+                    <div class="bubble">收到，刚在电脑端看到了，一会儿回复你</div>
+                    <span class="avatar is-mine">我</span>
+                  </div>
+                  <div class="bubble-row">
+                    <span class="avatar">B</span>
+                    <div class="bubble">好的，支持 4 组内置经典表情和点外部自动收起键盘</div>
+                  </div>
+                </div>
+                <div class="phone-composer">
+                  <span class="emoji-btn">☺</span>
+                  <span class="input-pill">发送消息</span>
+                  <span class="send-btn">➤</span>
+                </div>
+              </div>
+            </div>
+            <div class="showcase-copy">
+              <h3>原生 Kotlin + Jetpack Compose 体验</h3>
+              <ul class="bullet-list">
+                <li><strong>聊天式私信与 201 枚内置表情</strong>：经典、悠嘻猴、兔斯基、洋葱头四组分类，点击外部或滑动即收起键盘与表情面板。</li>
+                <li><strong>整页可滚动搜索</strong>：输入表单随结果一起滚动，浏览结果占满全屏，支持作者与中文版面名解析。</li>
+                <li><strong>阅读位置记忆</strong>：从帖子返回十大、时间线或搜索结果时保持原浏览位置，支持楼层分页与音频播放条。</li>
+                <li><strong>Material 3 四套主题</strong>：北邮蓝、松针绿、暮紫、奶龙黄完整适配浅色与深色模式。</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- Core Panel -->
+        <article class="tab-panel" role="tabpanel" id="panel-core" aria-labelledby="tab-core" hidden>
+          <div class="showcase-grid">
+            <div class="preview-frame core-frame" aria-hidden="true">
+              <div class="core-layer">
+                <span class="layer-tag">UI 层</span>
+                <div class="layer-boxes">
+                  <div class="layer-box"><strong>apps/desktop</strong><span>MyGo · Win / macOS / Linux</span></div>
+                  <div class="layer-box"><strong>apps/android</strong><span>Kotlin + Compose · Gradle</span></div>
+                </div>
+              </div>
+              <div class="core-arrow">↕ 显式依赖注入 · core/portable (gomobile AAR)</div>
+              <div class="core-layer is-accent">
+                <span class="layer-tag">共享纯 Go 核心 · core/</span>
+                <div class="layer-grid">
+                  <span>forum 协议与认证</span>
+                  <span>application 业务用例</span>
+                  <span>local 账号隔离状态</span>
+                  <span>content UBB 解析</span>
+                  <span>appearance 四套调色</span>
+                  <span>resources 201 表情</span>
+                </div>
+              </div>
+            </div>
+            <div class="showcase-copy">
+              <h3>纯 Go 标准库共享核心，清晰解耦</h3>
+              <ul class="bullet-list">
+                <li><strong>零 UI 耦合</strong>：协议模型、认证刷新、搜索聚合、发帖规则、UBB 解析全部留在纯 Go 核心。</li>
+                <li><strong>按账号会话隔离</strong>：切换或退出账号后自动丢弃旧会话异步结果，避免串号写入。</li>
+                <li><strong>离线模拟夹具验证</strong>：全套 Go 单测与 Android 离线 E2E 仪器测试，常规验证不触发线上写入。</li>
+                <li><strong>跨端共享资源</strong>：内嵌 201 枚原版论坛 GIF 表情与共享外观语义色板。</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section container reveal" id="features">
+      <div class="section-head">
+        <h2>专注日常使用的每一处细节</h2>
+        <p>去掉多余装饰，把阅读、回复、私信与搜索打磨顺手。</p>
+      </div>
+      <div class="feature-grid">
+        <div class="card">
+          <h3>四套原生主题</h3>
+          <p>内置北邮蓝、松针绿、暮紫、奶龙黄四套配色与深浅色模式；你现在就可以点右上角色块实时预览。</p>
+        </div>
+        <div class="card">
+          <h3>连续流畅的阅读流</h3>
+          <p>支持今日十大、时间线、收藏版面、全部分区、楼层分页与只看楼主，返回列表精准保留原阅读位置。</p>
+        </div>
+        <div class="card">
+          <h3>自然顺手的私信交互</h3>
+          <p>双端统一会话视图与快捷发送栏，内置四组表情分类，自动处理无主题占位符，不再出现「没主题」。</p>
+        </div>
+        <div class="card">
+          <h3>全站与版面检索</h3>
+          <p>支持标题关键词、作者筛选及中文版面名自动解析；移动端整页滚动，结果不再被表单挤压。</p>
+        </div>
+        <div class="card">
+          <h3>媒体查看与附件</h3>
+          <p>支持原图查看、双指缩放与保存到相册，帖子内嵌音频播放条，以及发帖上传/删除附件。</p>
+        </div>
+        <div class="card">
+          <h3>多账号与本地隔离</h3>
+          <p>支持快速切换已保存账号，令牌仅交由系统凭据库保管，草稿与最近 100 条阅读历史按账号独立存放。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section container reveal" id="download">
+      <div class="section-head">
+        <h2>下载安装 <span class="version-inline" id="dl-version">v0.6.4</span></h2>
+        <p>所有安装包由 GitHub Actions 从对应标签自动构建并发布于 GitHub Releases。</p>
+      </div>
+
+      <div class="download-grid">
+        <a class="dl-card" data-os="windows" id="dl-windows" href="https://github.com/VeinsureLee/BYR-Client/releases/download/v0.6.4/BYR-Client-windows-amd64-setup.exe" target="_blank" rel="noopener noreferrer">
+          <div class="dl-head">
+            <h3>Windows</h3>
+            <span class="dl-badge">x64 Setup</span>
+          </div>
+          <p class="dl-file">BYR-Client-windows-amd64-setup.exe</p>
+          <p class="dl-note">标准安装程序（未签名，首次运行 SmartScreen 可能提示确认）。</p>
+          <span class="dl-action">下载安装包 →</span>
+        </a>
+
+        <a class="dl-card" data-os="macos" id="dl-macos" href="https://github.com/VeinsureLee/BYR-Client/releases/download/v0.6.4/BYR-Client-darwin-universal.zip" target="_blank" rel="noopener noreferrer">
+          <div class="dl-head">
+            <h3>macOS</h3>
+            <span class="dl-badge">Universal</span>
+          </div>
+          <p class="dl-file">BYR-Client-darwin-universal.zip</p>
+          <p class="dl-note">兼容 Apple Silicon 与 Intel，采用 ad-hoc 签名。</p>
+          <span class="dl-action">下载压缩包 →</span>
+        </a>
+
+        <a class="dl-card" data-os="linux" id="dl-linux" href="https://github.com/VeinsureLee/BYR-Client/releases/download/v0.6.4/BYR-Client-linux-amd64.zip" target="_blank" rel="noopener noreferrer">
+          <div class="dl-head">
+            <h3>Linux</h3>
+            <span class="dl-badge">x64 Portable</span>
+          </div>
+          <p class="dl-file">BYR-Client-linux-amd64.zip</p>
+          <p class="dl-note">解压即用便携版，令牌使用系统 Secret Service 存储。</p>
+          <span class="dl-action">下载压缩包 →</span>
+        </a>
+
+        <a class="dl-card" data-os="android" id="dl-android" href="https://github.com/VeinsureLee/BYR-Client/releases/download/v0.6.4/BYR-Client-android-arm64.apk" target="_blank" rel="noopener noreferrer">
+          <div class="dl-head">
+            <h3>Android</h3>
+            <span class="dl-badge">ARM64 APK</span>
+          </div>
+          <p class="dl-file">BYR-Client-android-arm64.apk</p>
+          <p class="dl-note">Kotlin + Compose 原生预览版（debug 签名，Android 7.0+）。</p>
+          <span class="dl-action">下载 APK →</span>
+        </a>
+      </div>
+
+      <div class="release-bar">
+        <span>想查看完整更新日志或历史版本？</span>
+        <a id="release-page-link" href="https://github.com/VeinsureLee/BYR-Client/releases/tag/v0.6.4" target="_blank" rel="noopener noreferrer">前往 GitHub Releases →</a>
+      </div>
+    </section>
+
+    <section class="section container reveal" id="architecture">
+      <div class="section-head">
+        <h2>从源码运行与构建</h2>
+        <p>项目采用 Go Workspace 管理共享核心、桌面端与开发工具，Android 工程由 Gradle Wrapper 独立构建。</p>
+      </div>
+      <div class="code-card">
+        <div class="code-head">
+          <span>常用开发命令</span>
+          <button type="button" class="copy-btn" id="copy-cmd-btn">复制命令</button>
+        </div>
+        <pre><code id="dev-commands">git clone https://github.com/VeinsureLee/BYR-Client.git
+cd BYR-Client
+go run ./tools/dev check
+go run ./tools/dev run desktop
+go run ./tools/dev build android</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="./assets/icon.png" alt="" width="20" height="20" />
+        <span>BYR Client · 开源北邮人论坛客户端</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/VeinsureLee/BYR-Client" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/VeinsureLee/BYR-Client/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/VeinsureLee/BYR-Client/blob/main/docs/%E6%96%87%E6%A1%A3%E5%AF%BC%E8%88%AA.md" target="_blank" rel="noopener noreferrer">开发文档</a>
+        <a href="https://github.com/VeinsureLee/BYR-Client/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
