@@ -1,7 +1,9 @@
 package cn.byr.bbs.byrclient
 
+import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -11,8 +13,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -24,9 +29,11 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -34,18 +41,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,8 +70,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
@@ -73,16 +85,28 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -119,8 +143,11 @@ class MainActivity : ComponentActivity() {
             val density = LocalDensity.current
             val scale = preferences.optDouble("fontScale", 1.0).toFloat().coerceIn(.8f, 1.4f)
             CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale * scale)) {
-                MaterialTheme(colorScheme = forumColors(preferences.optString("colorScheme"), dark)) {
-                    Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+                ForumTheme(scheme = preferences.optString("colorScheme"), dark = dark) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true },
+                        color = MaterialTheme.colorScheme.background,
+                    ) {
                         when {
                             !connection.ready -> Startup(connection, forum::restore)
                             username.isBlank() -> LoginScreen(forum)
@@ -319,15 +346,21 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
             },
             bottomBar = {
                 if (hasBottomBar && !keyboardVisible) {
-                    NavigationBar {
-                        tabs.forEach { item ->
-                            NavigationBarItem(
-                                selected = item == tab,
-                                onClick = { showTab(item.route) },
-                                icon = { Icon(item.icon, contentDescription = null) },
-                                label = { Text(item.route.label) },
-                                modifier = Modifier.testTag("tab-" + item.route.page),
-                            )
+                    Column {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp,
+                        ) {
+                            tabs.forEach { item ->
+                                NavigationBarItem(
+                                    selected = item == tab,
+                                    onClick = { showTab(item.route) },
+                                    icon = { Icon(item.icon, contentDescription = null) },
+                                    label = { Text(item.route.label, maxLines = 1) },
+                                    modifier = Modifier.testTag("tab-" + item.route.page),
+                                )
+                            }
                         }
                     }
                 }
@@ -446,35 +479,70 @@ private fun CompactTopBar(
     onBack: (() -> Unit)?,
     actions: @Composable RowScope.() -> Unit,
 ) {
-    Surface(color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onSurface) {
-        Row(
-            Modifier.fillMaxWidth().statusBarsPadding().height(48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (onBack != null) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.size(48.dp).testTag("back"),
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "返回",
-                        modifier = Modifier.size(20.dp),
-                    )
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val view = LocalView.current
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth().pointerInput(Unit) {
+            // The title area is dead space, so a tap there just tucks a
+            // keyboard away. Back and the action slot consume their taps in the
+            // Main pass, so they never reach this Final-pass listener.
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                var tapped = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Final)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    val travel = (change.position - down.position).getDistance()
+                    if (!change.pressed) {
+                        tapped = !down.isConsumed && !change.isConsumed &&
+                            travel <= viewConfiguration.touchSlop
+                        break
+                    }
+                    if (travel > viewConfiguration.touchSlop) break
                 }
-            } else {
-                Spacer(Modifier.size(16.dp))
+                if (tapped) {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    (view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                        ?.hideSoftInputFromWindow(view.windowToken, 0)
+                }
             }
-            Text(
-                title,
-                Modifier.weight(1f).padding(horizontal = 4.dp),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            actions()
-            Spacer(Modifier.size(4.dp))
+        },
+    ) {
+        Column {
+            Row(
+                Modifier.fillMaxWidth().statusBarsPadding().height(48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onBack != null) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(48.dp).testTag("back"),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "返回",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.size(16.dp))
+                }
+                Text(
+                    title,
+                    Modifier.weight(1f).padding(horizontal = 4.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                actions()
+                Spacer(Modifier.size(4.dp))
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }
@@ -501,13 +569,48 @@ private fun ForegroundDestination(
 
 @Composable
 private fun Startup(connection: ForumViewModel.Connection, retry: () -> Unit) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         if (connection.error.isBlank()) {
-            CircularProgressIndicator()
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
+                Text(
+                    "正在恢复会话…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         } else {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(connection.error)
-                Button(onClick = retry) { Text("重试") }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+            ) {
+                Column(
+                    Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Text(
+                        connection.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(
+                        onClick = retry,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) { Text("重试") }
+                }
             }
         }
     }
@@ -517,15 +620,20 @@ private fun Startup(connection: ForumViewModel.Connection, retry: () -> Unit) {
 private fun LoginScreen(model: ForumViewModel) {
     var account by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
     var rememberLogin by rememberSaveable { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf("") }
+    var feedbackPositive by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val extendedColors = LocalForumColors.current
 
     fun submit(diagnose: Boolean) {
         if (busy || account.isBlank() || password.isEmpty()) return
         busy = true
         feedback = ""
+        feedbackPositive = false
         scope.launch {
             try {
                 val payload = JSONObject().put("username", account.trim()).put("password", password)
@@ -534,6 +642,7 @@ private fun LoginScreen(model: ForumViewModel) {
                     val result = model.call("CheckWebLogin", payload).optJSONObject("data")
                     val state = result?.optString("ajax_st").orEmpty()
                     val message = result?.optString("ajax_msg").orEmpty()
+                    feedbackPositive = state == "1"
                     feedback = when {
                         message.isNotBlank() -> message
                         state == "1" -> "网页登录诊断成功"
@@ -548,6 +657,7 @@ private fun LoginScreen(model: ForumViewModel) {
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                feedbackPositive = false
                 feedback = error.message ?: "登录失败，请重试"
             } finally {
                 busy = false
@@ -555,64 +665,142 @@ private fun LoginScreen(model: ForumViewModel) {
         }
     }
 
-    Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.Center) {
-        Column(
-            Modifier.widthIn(max = 430.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+    Box(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp, vertical = 20.dp), contentAlignment = Alignment.Center) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
         ) {
-            Image(painterResource(R.drawable.byr_icon), contentDescription = null, modifier = Modifier.size(64.dp))
-            Text("北邮人论坛", style = MaterialTheme.typography.headlineMedium)
-            OutlinedTextField(
-                account, { account = it }, Modifier.fillMaxWidth().testTag("login-account"),
-                label = { Text("论坛 ID") }, singleLine = true,
-            )
-            OutlinedTextField(
-                password, { password = it }, Modifier.fillMaxWidth().testTag("login-password"),
-                label = { Text("密码") }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
-                    imeAction = androidx.compose.ui.text.input.ImeAction.Done,
-                ),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { submit(false) }),
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(rememberLogin, { rememberLogin = it }, Modifier.testTag("login-remember"))
-                Text("记住登录")
-            }
-            if (feedback.isNotBlank()) Text(feedback, color = MaterialTheme.colorScheme.error)
-            Button(
-                onClick = { submit(false) },
-                enabled = !busy && account.isNotBlank() && password.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth().testTag("login-submit"),
-            ) { Text(if (busy) "请稍候" else "登录") }
-            TextButton(onClick = { submit(true) }, enabled = !busy && account.isNotBlank() && password.isNotEmpty()) {
-                Text("网页登录诊断")
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Image(
+                        painterResource(R.drawable.byr_icon),
+                        contentDescription = null,
+                        modifier = Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("北邮人论坛", style = MaterialTheme.typography.headlineSmall)
+                        Text(
+                            "使用论坛 ID 登录",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                OutlinedTextField(
+                    value = account,
+                    onValueChange = { account = it },
+                    modifier = Modifier.fillMaxWidth().testTag("login-account"),
+                    label = { Text("论坛 ID") },
+                    singleLine = true,
+                    enabled = !busy,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Ascii,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Next,
+                    ),
+                    keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    modifier = Modifier.fillMaxWidth().testTag("login-password"),
+                    label = { Text("密码") },
+                    singleLine = true,
+                    enabled = !busy,
+                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        TextButton(
+                            onClick = { passwordVisible = !passwordVisible },
+                            enabled = !busy,
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                        ) {
+                            Text(if (passwordVisible) "隐藏" else "显示", style = MaterialTheme.typography.labelMedium)
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submit(false) }),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .toggleable(
+                            value = rememberLogin,
+                            enabled = !busy,
+                            role = Role.Checkbox,
+                            onValueChange = { rememberLogin = it },
+                        )
+                        .padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = rememberLogin,
+                        onCheckedChange = null,
+                        enabled = !busy,
+                        modifier = Modifier.testTag("login-remember").padding(end = 4.dp),
+                    )
+                    Text("记住登录", style = MaterialTheme.typography.bodyMedium)
+                }
+                if (feedback.isNotBlank()) {
+                    val container = if (feedbackPositive) extendedColors.successContainer else MaterialTheme.colorScheme.errorContainer
+                    val contentColor = if (feedbackPositive) extendedColors.success else MaterialTheme.colorScheme.onErrorContainer
+                    Surface(
+                        color = container,
+                        contentColor = contentColor,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                if (feedbackPositive) Icons.Default.Check else Icons.Default.Warning,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(feedback, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                Button(
+                    onClick = { submit(false) },
+                    enabled = !busy && account.isNotBlank() && password.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("login-submit"),
+                ) {
+                    if (busy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.size(8.dp))
+                    }
+                    Text(if (busy) "请稍候" else "登录")
+                }
+                TextButton(
+                    onClick = { submit(true) },
+                    enabled = !busy && account.isNotBlank() && password.isNotEmpty(),
+                    modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp),
+                ) {
+                    Text("网页登录诊断")
+                }
             }
         }
-    }
-}
-
-private fun forumColors(scheme: String, dark: Boolean): androidx.compose.material3.ColorScheme {
-    val primary = when (scheme) {
-        "pine" -> if (dark) Color(0xFF94D9B5) else Color(0xFF26654C)
-        "plum" -> if (dark) Color(0xFFD4B5F4) else Color(0xFF68468B)
-        "nailong-yellow" -> if (dark) Color(0xFF9CD98C) else Color(0xFFFFD34F)
-        else -> if (dark) Color(0xFFA8C8FF) else Color(0xFF255DA8)
-    }
-    val yellow = scheme == "nailong-yellow"
-    return if (dark) {
-        darkColorScheme(
-            primary = primary, onPrimary = Color(0xFF142B4B),
-            background = if (yellow) Color(0xFF193526) else Color(0xFF12161C),
-            surface = if (yellow) Color(0xFF0E1511) else Color(0xFF1A2028),
-            onSurface = Color(0xFFEDF1F6), secondaryContainer = Color(0xFF253954),
-        )
-    } else {
-        lightColorScheme(
-            primary = primary, onPrimary = if (yellow) Color(0xFF30240B) else Color.White,
-            background = if (yellow) Color(0xFFFFF2BE) else Color(0xFFF4F6F8),
-            surface = Color.White, onSurface = Color(0xFF18212D),
-            secondaryContainer = if (yellow) Color(0xFFFFE7A0) else Color(0xFFE5EFFD),
-        )
     }
 }

@@ -7,6 +7,7 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,11 +15,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
@@ -163,6 +167,13 @@ internal fun ReadingImageViewer(route: Route, model: ForumViewModel, result: Med
         when {
             file != null -> Box(
                 Modifier.fillMaxSize().onSizeChanged { zoom.viewport = it }
+                    .pointerInput(route.id) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (zoom.scale > 1.05f) zoom.reset() else zoom.adjust(2.5f)
+                            },
+                        )
+                    }
                     .transformable(rememberTransformableState { factor, pan, _ -> zoom.adjust(factor, pan) })
                     .testTag("media-image"),
             ) {
@@ -185,8 +196,8 @@ internal fun ReadingImageViewer(route: Route, model: ForumViewModel, result: Med
         }
 
         Row(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Color.Black.copy(alpha = .55f))
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Color.Black.copy(alpha = .62f))
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -200,24 +211,28 @@ internal fun ReadingImageViewer(route: Route, model: ForumViewModel, result: Med
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            val saveEnabled = result.file != null && !saving
             TextButton(
                 onClick = requestSave,
-                enabled = result.file != null && !saving,
+                enabled = saveEnabled,
                 modifier = Modifier.testTag("media-save"),
             ) {
-                Text(if (saving) "正在保存…" else "保存", color = if (saving) Color.Gray else Color.White)
+                Text(
+                    if (saving) "正在保存…" else "保存",
+                    color = if (saveEnabled) Color.White else Color.White.copy(alpha = 0.38f),
+                )
             }
         }
 
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = .55f))
-                .windowInsetsPadding(WindowInsets.safeDrawing),
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = .62f))
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (savedToGallery) {
                 Text(
                     "已保存到相册",
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("media-save-success"),
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("media-save-success"),
                     color = Color.White,
                 )
             }
@@ -236,23 +251,25 @@ internal fun ReadingImageViewer(route: Route, model: ForumViewModel, result: Med
                 }
             }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val canZoomOut = zoom.scale > MinImageScale
+                val canZoomIn = zoom.scale < MaxImageScale
                 TextButton(
                     onClick = { zoom.adjust(.8f) },
-                    enabled = zoom.scale > MinImageScale,
+                    enabled = canZoomOut,
                     modifier = Modifier.testTag("media-zoom-out"),
-                ) { Text("缩小", color = Color.White) }
+                ) { Text("缩小", color = if (canZoomOut) Color.White else Color.White.copy(alpha = 0.38f)) }
                 TextButton(onClick = zoom::reset, modifier = Modifier.testTag("media-zoom-reset")) {
                     Text("缩放 ${(zoom.scale * 100).toInt()}%", color = Color.White)
                 }
                 TextButton(
                     onClick = { zoom.adjust(1.25f) },
-                    enabled = zoom.scale < MaxImageScale,
+                    enabled = canZoomIn,
                     modifier = Modifier.testTag("media-zoom-in"),
-                ) { Text("放大", color = Color.White) }
+                ) { Text("放大", color = if (canZoomIn) Color.White else Color.White.copy(alpha = 0.38f)) }
             }
         }
     }

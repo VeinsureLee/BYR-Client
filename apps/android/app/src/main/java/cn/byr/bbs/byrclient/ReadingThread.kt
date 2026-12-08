@@ -3,6 +3,7 @@ package cn.byr.bbs.byrclient
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -18,17 +19,23 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -39,8 +46,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -177,7 +187,9 @@ internal fun ReadingThread(
         if (pages.error.isNotEmpty() && !pages.loading) refreshOnSuccess = false
     }
 
-    Column(Modifier.fillMaxSize().testTag("thread-screen")) {
+    val extendedColors = LocalForumColors.current
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Column(Modifier.widthIn(max = 700.dp).fillMaxSize().testTag("thread-screen")) {
         // The failure banner doubles as the retry entry for both the initial
         // load and a refresh: loading floors stay on screen while it shows,
         // and the reader's scroll position is untouched.
@@ -185,7 +197,21 @@ internal fun ReadingThread(
         if (pages.error.isNotBlank()) ReadingFailure(pages.error, "thread-retry", pages::refresh)
         if (actionError.isNotEmpty()) ReadingFailure(actionError, "thread-action-error")
         if (feedback.isNotEmpty()) {
-            Text(feedback, Modifier.padding(horizontal = 12.dp, vertical = 4.dp).testTag("thread-feedback"), color = MaterialTheme.colorScheme.primary)
+            Surface(
+                color = extendedColors.successContainer,
+                contentColor = extendedColors.success,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text(feedback, Modifier.testTag("thread-feedback"), style = MaterialTheme.typography.bodySmall)
+                }
+            }
         }
         if (thread != null) {
             val floors = readingThreadFloors(pages.pages).filterNot { deleted[it.readingText("id")] == true }
@@ -245,90 +271,110 @@ internal fun ReadingThread(
                     previousFilterId = authorFilterId
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(
-                    onClick = { open(Route("board", thread.readingText("board_description").ifBlank { board }, board = board)) },
-                    modifier = Modifier.testTag("thread-board"),
-                ) { Text(thread.readingText("board_description").ifBlank { board }) }
-                TextButton(
-                    onClick = { open(Route("compose", title, board, route.id, "reply")) },
-                    enabled = !pages.loading,
-                    modifier = Modifier.testTag("thread-reply"),
-                ) { Text("回复主题") }
-                TextButton(
-                    onClick = {
-                        act("收藏") {
-                            val changed = model.call("SetCollected", readingArgs("board" to board, "id" to route.id, "collected" to !collected))
-                            collectOverride = changed.optBoolean("data", !collected)
-                            feedback = if (collectOverride == true) "已收藏" else "已取消收藏"
-                        }
-                    },
-                    enabled = pendingAction.isEmpty(),
-                    modifier = Modifier.testTag("thread-collect-top"),
-                ) { Text(if (collected) "已收藏" else "收藏") }
-                if (toggleFocus != null) {
-                    TextButton(onClick = toggleFocus, modifier = Modifier.testTag("thread-focus")) {
-                        Text(if (focused) "显示版面" else "专注阅读")
-                    }
-                }
-                Box {
+            Surface(color = MaterialTheme.colorScheme.surface) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     TextButton(
-                        onClick = { requestedExtras = true; menuExpanded = true },
-                        modifier = Modifier.testTag("thread-more"),
-                    ) { Text("更多") }
-                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                        DropdownMenuItem(
-                            text = { Text("复制链接") },
-                            onClick = {
-                                menuExpanded = false
-                                act("复制链接") {
-                                    val link = model.call("ThreadURL", readingArgs("board" to board, "id" to route.id)).readingText("data")
-                                    if (link.isNotEmpty()) {
-                                        context.readingCopy("主题链接", link)
-                                        feedback = "已复制链接"
+                        onClick = { open(Route("board", thread.readingText("board_description").ifBlank { board }, board = board)) },
+                        modifier = Modifier.testTag("thread-board"),
+                    ) { Text(thread.readingText("board_description").ifBlank { board }) }
+                    TextButton(
+                        onClick = { open(Route("compose", title, board, route.id, "reply")) },
+                        enabled = !pages.loading,
+                        modifier = Modifier.testTag("thread-reply"),
+                    ) { Text("回复主题", fontWeight = FontWeight.SemiBold) }
+                    TextButton(
+                        onClick = {
+                            act("收藏") {
+                                val changed = model.call("SetCollected", readingArgs("board" to board, "id" to route.id, "collected" to !collected))
+                                collectOverride = changed.optBoolean("data", !collected)
+                                feedback = if (collectOverride == true) "已收藏" else "已取消收藏"
+                            }
+                        },
+                        enabled = pendingAction.isEmpty(),
+                        colors = if (collected) {
+                            ButtonDefaults.textButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        } else {
+                            ButtonDefaults.textButtonColors()
+                        },
+                        modifier = Modifier.testTag("thread-collect-top"),
+                    ) {
+                        if (collected) {
+                            Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.padding(end = 4.dp).size(16.dp))
+                        }
+                        Text(if (collected) "已收藏" else "收藏")
+                    }
+                    if (toggleFocus != null) {
+                        TextButton(onClick = toggleFocus, modifier = Modifier.testTag("thread-focus")) {
+                            Text(if (focused) "显示版面" else "专注阅读")
+                        }
+                    }
+                    Box {
+                        TextButton(
+                            onClick = { requestedExtras = true; menuExpanded = true },
+                            modifier = Modifier.testTag("thread-more"),
+                        ) { Text("更多") }
+                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                            DropdownMenuItem(
+                                text = { Text("复制链接") },
+                                onClick = {
+                                    menuExpanded = false
+                                    act("复制链接") {
+                                        val link = model.call("ThreadURL", readingArgs("board" to board, "id" to route.id)).readingText("data")
+                                        if (link.isNotEmpty()) {
+                                            context.readingCopy("主题链接", link)
+                                            feedback = "已复制链接"
+                                        }
                                     }
-                                }
-                            },
-                            modifier = Modifier.testTag("thread-share"),
-                        )
-                        if (voteAvailable) DropdownMenuItem(
-                            text = { Text("投票") },
-                            onClick = { menuExpanded = false; open(Route("vote", "投票", board, route.id)) },
-                            modifier = Modifier.testTag("thread-vote"),
-                        )
-                        if (betAvailable) DropdownMenuItem(
-                            text = { Text("竞猜") },
-                            onClick = { menuExpanded = false; open(Route("bet", "竞猜", board, route.id)) },
-                            modifier = Modifier.testTag("thread-bet"),
-                        )
-                        if (vote.loading || bet.loading) LinearProgressIndicator(Modifier.padding(8.dp))
+                                },
+                                modifier = Modifier.testTag("thread-share"),
+                            )
+                            if (voteAvailable) DropdownMenuItem(
+                                text = { Text("投票") },
+                                onClick = { menuExpanded = false; open(Route("vote", "投票", board, route.id)) },
+                                modifier = Modifier.testTag("thread-vote"),
+                            )
+                            if (betAvailable) DropdownMenuItem(
+                                text = { Text("竞猜") },
+                                onClick = { menuExpanded = false; open(Route("bet", "竞猜", board, route.id)) },
+                                modifier = Modifier.testTag("thread-bet"),
+                            )
+                            if (vote.loading || bet.loading) LinearProgressIndicator(Modifier.padding(8.dp))
+                        }
                     }
                 }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             // The active filter stays pinned above the list so 查看全部 remains
             // reachable while the filtered history keeps loading.
             if (authorFilterId.isNotEmpty()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "只看 ${authorFilterName.ifBlank { authorFilterId }} 的消息",
-                        Modifier.weight(1f).testTag("thread-author-filter-label"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    TextButton(
-                        onClick = {
-                            authorFilterId = ""
-                            authorFilterName = ""
-                        },
-                        modifier = Modifier.testTag("thread-clear-author-filter"),
-                    ) { Text("查看全部") }
+                Surface(color = MaterialTheme.colorScheme.primaryContainer) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "只看 ${authorFilterName.ifBlank { authorFilterId }} 的消息",
+                            Modifier.weight(1f).testTag("thread-author-filter-label"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        TextButton(
+                            onClick = {
+                                authorFilterId = ""
+                                authorFilterName = ""
+                            },
+                            modifier = Modifier.testTag("thread-clear-author-filter"),
+                        ) { Text("查看全部") }
+                    }
                 }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
             LazyColumn(
                 Modifier.weight(1f).testTag("thread-articles")
@@ -341,19 +387,21 @@ internal fun ReadingThread(
                 contentPadding = PaddingValues(bottom = 12.dp),
             ) {
                 item("header") {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Text(title, Modifier.testTag("thread-title"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            listOf(readingUser(thread.readingObject("user")), readingDate(thread.readingText("post_time")), "回复 " + thread.optInt("reply_count"))
-                                .filter(String::isNotBlank).joinToString(" · "),
-                            Modifier.padding(top = 6.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        val warning = firstPage?.readingText("HistoryWarning").orEmpty()
-                        if (warning.isNotEmpty()) Text(warning, Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.error)
+                    Surface(color = MaterialTheme.colorScheme.surface) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                            Text(title, Modifier.testTag("thread-title"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                listOf(readingUser(thread.readingObject("user")), readingDate(thread.readingText("post_time")), "回复 " + thread.optInt("reply_count"))
+                                    .filter(String::isNotBlank).joinToString(" · "),
+                                Modifier.padding(top = 6.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            val warning = firstPage?.readingText("HistoryWarning").orEmpty()
+                            if (warning.isNotEmpty()) Text(warning, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
                     }
-                    HorizontalDivider()
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
                 itemsIndexed(
                     visibleFloors,
@@ -410,6 +458,7 @@ internal fun ReadingThread(
                 }
             }
         }
+    }
     }
     val deleteTarget = confirmDelete
     if (deleteTarget != null) {
@@ -487,7 +536,13 @@ private fun ReadingFloor(
         open(Route("profile", authorLabel, id = userId))
     }
     val canOpenProfile = userId.isNotBlank() && !userId.startsWith("IWhisper")
-    Column(Modifier.fillMaxWidth().testTag("floor-$id").padding(horizontal = 16.dp, vertical = 10.dp)) {
+    val isOwner = userId.isNotBlank() && userId == owner
+    Column(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .testTag("floor-$id")
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -499,21 +554,39 @@ private fun ReadingFloor(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ReadingAvatar(user, model, size = 36.dp, open = null)
-                Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            authorLabel,
+                            Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (isOwner) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(5.dp),
+                            ) {
+                                Text(
+                                    "楼主",
+                                    Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        authorLabel,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val cited = replyTarget?.let { " · 回复 #${it.optInt("position")} ${readingUser(it.readingObject("user"))}" }.orEmpty()
-                    val role = if (userId.isNotBlank() && userId == owner) " · 楼主" else ""
-                    Text(
-                        "#$position$role · ${readingDate(article.readingText("post_time"))}$cited",
+                        "#$position · ${readingDate(article.readingText("post_time"))}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -556,6 +629,22 @@ private fun ReadingFloor(
                 }
             }
         }
+        if (replyTarget != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            ) {
+                Text(
+                    "回复 #${replyTarget.optInt("position")} ${readingUser(replyTarget.readingObject("user"))}",
+                    Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (pinned) {
             TextButton(onClick = { expanded = !expanded }, modifier = Modifier.testTag("floor-pin-toggle-$id")) {
                 Icon(
@@ -567,7 +656,7 @@ private fun ReadingFloor(
             }
         }
         if (renderBody) {
-            Box(Modifier.padding(top = 6.dp, bottom = 6.dp).testTag("floor-body-$id")) {
+            Box(Modifier.padding(top = 8.dp, bottom = 6.dp).testTag("floor-body-$id")) {
                 if (cached != null) ReadingBody(cached, model, open, audio, audioScope)
                 else if (parseFailed || content.isEmpty()) Text(content, style = MaterialTheme.typography.bodyLarge)
                 else LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -576,8 +665,8 @@ private fun ReadingFloor(
             TextButton(onClick = { visible = true }) { Text("展开已折叠楼层") }
         }
         FlowRow(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Modifier.fillMaxWidth().padding(top = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
@@ -585,6 +674,8 @@ private fun ReadingFloor(
                 text = "赞 ${article.optInt("like_sum")}",
                 enabled = ready && id.isNotEmpty() && !article.optBoolean("is_liked"),
                 selected = article.optBoolean("is_liked"),
+                negative = false,
+                icon = Icons.Default.ThumbUp,
                 tag = "floor-like-$id",
                 onClick = { react(0) },
             )
@@ -592,6 +683,8 @@ private fun ReadingFloor(
                 text = "踩 ${article.optInt("votedown_sum")}",
                 enabled = ready && id.isNotEmpty() && !article.optBoolean("is_votedown"),
                 selected = article.optBoolean("is_votedown"),
+                negative = true,
+                icon = null,
                 tag = "floor-downvote-$id",
                 onClick = { react(1) },
             )
@@ -599,12 +692,14 @@ private fun ReadingFloor(
                 text = "回复",
                 enabled = id.isNotEmpty(),
                 selected = false,
+                negative = false,
+                icon = null,
                 tag = "floor-reply-$id",
                 onClick = reply,
             )
         }
     }
-    HorizontalDivider()
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable
@@ -612,19 +707,43 @@ private fun FloorAction(
     text: String,
     enabled: Boolean,
     selected: Boolean,
+    negative: Boolean,
+    icon: ImageVector?,
     tag: String,
     onClick: () -> Unit,
 ) {
+    val selectedBg = if (negative) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer
+    val selectedFg = if (negative) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
     TextButton(
         onClick = onClick,
         enabled = enabled,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(8.dp),
+        colors = if (selected) {
+            ButtonDefaults.textButtonColors(
+                containerColor = selectedBg,
+                contentColor = selectedFg,
+                disabledContainerColor = selectedBg,
+                disabledContentColor = selectedFg,
+            )
+        } else {
+            ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
+        },
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
         modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag(tag),
     ) {
+        if (icon != null) {
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.padding(end = 4.dp).size(15.dp),
+                tint = if (selected) selectedFg else LocalContentColor.current,
+            )
+        }
         Text(
             text,
             style = MaterialTheme.typography.labelLarge,
-            color = if (selected) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) selectedFg else LocalContentColor.current,
         )
     }
 }

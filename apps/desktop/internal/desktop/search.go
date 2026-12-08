@@ -189,8 +189,10 @@ func (a *App) clearSearch() {
 
 func (a *App) searchClearControl(c *ui.Context) {
 	e := ui.ButtonBase(c.Key("search-clear")).Label("清空搜索").Row().AlignItems(ui.Center).
-		Justify(ui.Center).Padding(8, 12).Gap(7).Radius(9).MinWidth(0).Disabled(a.busy)
-	if e.Hovered() {
+		Justify(ui.Center).Padding(8, 12).Gap(7).Radius(8).MinWidth(0).MinHeight(36).Disabled(a.busy)
+	if e.Pressed() {
+		e.Background(c.Theme().SurfacePressed)
+	} else if e.Hovered() {
 		e.Background(c.Theme().SurfaceHover)
 	}
 	e.TextColor(c.Theme().TextMuted).Children(func() {

@@ -7,21 +7,32 @@ import java.net.URI
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -205,11 +216,18 @@ internal fun FlowCompose(route: Route, model: ForumViewModel, open: (Route) -> U
             }
         } else {
             val editable = !action.busy && !published
-            TextButton(
+            OutlinedButton(
                 onClick = { pickingBoard = true },
                 enabled = editable && route.board.isBlank(),
-                modifier = Modifier.testTag("compose-board"),
-            ) { Text(boardTitle.ifBlank { board.ifBlank { "选择版面" } }) }
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("compose-board"),
+            ) {
+                Text(
+                    boardTitle.ifBlank { board.ifBlank { "选择版面" } },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it; persist() },
@@ -226,30 +244,62 @@ internal fun FlowCompose(route: Route, model: ForumViewModel, open: (Route) -> U
                 enabled = editable,
                 modifier = Modifier.fillMaxWidth().testTag("compose-content"),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { insertLink = true }, enabled = editable) { Text("插入链接") }
-                TextButton(onClick = { preview = true }, enabled = body.text.isNotBlank()) { Text("预览") }
-            }
-            if (allowAttachments) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(
-                    onClick = { pickAttachment.launch(arrayOf("*/*")) },
+                    onClick = { insertLink = true },
                     enabled = editable,
-                    modifier = Modifier.testTag("compose-attachment"),
-                ) { Text("选择附件") }
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("插入链接") }
+                TextButton(
+                    onClick = { preview = true },
+                    enabled = body.text.isNotBlank(),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("预览") }
+                if (allowAttachments) {
+                    TextButton(
+                        onClick = { pickAttachment.launch(arrayOf("*/*")) },
+                        enabled = editable,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("compose-attachment"),
+                    ) { Text("选择附件") }
+                }
             }
             attachments.flowObjects().flatMap { it.flowObjects("file") }.forEachIndexed { index, file ->
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Text(file.flowText("name"), Modifier.weight(1f))
-                    TextButton(onClick = { removingAttachment = index to file }, enabled = editable) {
-                        Text("删除附件")
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            file.flowText("name"),
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        TextButton(onClick = { removingAttachment = index to file }, enabled = editable) {
+                            Text("删除附件", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             }
             if (editId.isBlank()) {
-                FlowPostOption("匿名", anonymous, editable) { anonymous = it }
-                FlowPostOption("使用签名", signature, editable) { signature = it }
-                FlowPostOption("回复邮件提醒", email, editable) { email = it }
-                FlowPostOption("允许转出", outgo, editable) { outgo = it }
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                        FlowPostOption("匿名", anonymous, editable) { anonymous = it }
+                        FlowPostOption("使用签名", signature, editable) { signature = it }
+                        FlowPostOption("回复邮件提醒", email, editable) { email = it }
+                        FlowPostOption("允许转出", outgo, editable) { outgo = it }
+                    }
+                }
             }
             FlowFeedback(action)
             if (writer.error.isNotEmpty()) {
@@ -295,7 +345,7 @@ internal fun FlowCompose(route: Route, model: ForumViewModel, open: (Route) -> U
                     },
                     enabled = editable && !publicationUnknown && board.isNotBlank() &&
                         title.isNotBlank() && body.text.isNotBlank(),
-                    modifier = Modifier.testTag("compose-publish"),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("compose-publish"),
                 ) { Text(if (editId.isBlank()) "提交帖子" else "保存修改") }
                 TextButton(
                     onClick = {
@@ -305,7 +355,7 @@ internal fun FlowCompose(route: Route, model: ForumViewModel, open: (Route) -> U
                         }
                     },
                     enabled = editable,
-                    modifier = Modifier.testTag("compose-save-draft"),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("compose-save-draft"),
                 ) { Text("保存草稿") }
                 if (publicationUnknown) {
                     Text("请先在版面核实是否已经提交。", color = MaterialTheme.colorScheme.error)
@@ -382,9 +432,22 @@ private suspend fun flowSelectedFileName(resolver: ContentResolver, uri: Uri): S
 
 @Composable
 private fun FlowPostOption(label: String, value: Boolean, enabled: Boolean, set: (Boolean) -> Unit) {
-    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        Checkbox(checked = value, onCheckedChange = set, enabled = enabled)
-        Text(label, Modifier.clickable(enabled = enabled) { set(!value) })
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .toggleable(value = value, enabled = enabled, role = Role.Checkbox, onValueChange = set)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = value, onCheckedChange = null, enabled = enabled)
+        Text(
+            label,
+            Modifier.padding(start = 8.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

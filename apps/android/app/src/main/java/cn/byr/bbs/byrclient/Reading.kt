@@ -1,7 +1,11 @@
 package cn.byr.bbs.byrclient
 
+import android.content.Context
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,15 +18,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -53,11 +63,17 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -223,36 +239,97 @@ internal fun ReadingStatus(state: ReadingLoad, retryTag: String = "reading-retry
 
 @Composable
 internal fun ReadingFailure(message: String, tag: String, retry: (() -> Unit)? = null) {
-    Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp)) {
-            Text(message, color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium)
-            if (retry != null) TextButton(onClick = retry, modifier = Modifier.testTag(tag)) { Text("重试") }
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+            if (retry != null) {
+                TextButton(
+                    onClick = retry,
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag(tag),
+                ) { Text("重试") }
+            }
         }
     }
 }
 
 @Composable
 internal fun ReadingEmpty(message: String) {
-    Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 28.dp), contentAlignment = Alignment.Center) {
-        Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 40.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Default.Info,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Text(
+            message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
 @Composable
-internal fun ReadingRow(title: String, detail: String = "", tag: String, highlighted: Boolean = false, onClick: () -> Unit) {
+internal fun ReadingRow(
+    title: String,
+    detail: String = "",
+    tag: String,
+    highlighted: Boolean = false,
+    surfaceColor: Color = MaterialTheme.colorScheme.surface,
+    onClick: () -> Unit,
+) {
+    val bg = if (highlighted) MaterialTheme.colorScheme.primaryContainer else surfaceColor
+    val titleColor = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
     Column(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag(tag)
-            .background(if (highlighted) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+            .background(bg)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            color = titleColor,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
         if (detail.isNotBlank()) {
-            Text(detail, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                detail,
+                Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
-    HorizontalDivider()
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 internal fun readingDate(value: String): String {
@@ -355,12 +432,33 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
     var lookupError by remember { mutableStateOf("") }
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val view = LocalView.current
+    // Compose's hide() alone can leave the IME up when the field was never
+    // focused through it, so ask the window as well.
+    fun dismissKeyboard() {
+        focus.clearFocus(force = true)
+        keyboardController?.hide()
+        (view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+            ?.hideSoftInputFromWindow(view.windowToken, 0)
+    }
     val search = readingLoad(
         model, epoch, "Search",
         readingArgs("keyword" to submitted, "author" to submittedAuthor, "board" to submittedBoard, "page" to page, "size" to 30),
         identity = submitted + "\u0000" + submittedAuthor + "\u0000" + submittedBoard,
         enabled = mode == "all" && (submitted.isNotBlank() || submittedAuthor.isNotBlank()),
     )
+    val result = search.value
+    val articles = result?.readingArray("Articles").orEmpty()
+    val pager = result?.readingObject("Pagination") ?: JSONObject()
+    val loadedPage = pager.optInt("page_current_count")
+    val resultKey = submitted + "\u0000" + submittedAuthor + "\u0000" + submittedBoard
+    // Owned here rather than by the results LazyColumn, so the position
+    // survives returning from an opened thread even while the result list is
+    // absent (loading, failure) and rebuilt.
+    val listState = rememberLazyListState()
+    var previousPage by rememberSaveable(epoch) { mutableIntStateOf(0) }
+    var previousQuery by rememberSaveable(epoch) { mutableStateOf("") }
     // Remember the last good resolution so the visible scope reads as a board
     // name rather than the raw code, including after returning from a thread.
     var submittedBoardTitle by rememberSaveable(epoch) { mutableStateOf("") }
@@ -438,7 +536,7 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
     }
     val submit: () -> Unit = submit@{
         if (mode == "user" && query.isNotBlank() && !lookingUp) {
-            focus.clearFocus()
+            dismissKeyboard()
             val identity = query.trim()
             lookingUp = true
             lookupError = ""
@@ -455,7 +553,7 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
                 }
             }
         } else if (mode == "all" && (query.isNotBlank() || author.isNotBlank())) {
-            focus.clearFocus()
+            dismissKeyboard()
             val keyword = query.trim()
             val username = author.trim()
             val typed = board.trim()
@@ -486,190 +584,259 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
             }
         }
     }
-    Column(Modifier.fillMaxSize().testTag("search-screen").padding(horizontal = 12.dp)) {
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((key, label) in listOf("ai" to "AI 搜索", "all" to "全站搜索", "user" to "人物搜索")) {
-                FilterChip(
-                    selected = mode == key,
-                    onClick = { mode = key; lookupError = "" },
-                    modifier = Modifier.testTag("search-mode-$key"),
-                    label = { Text(label) },
-                )
-            }
-        }
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            label = {
-                Text(when (mode) {
-                    "user" -> "论坛 ID 或用户名"
-                    "all" -> "输入标题关键词"
-                    else -> "描述你想找的内容"
-                })
-            },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { submit() }),
-            trailingIcon = if (query.isNotEmpty()) ({
-                TextButton(onClick = {
-                    query = ""
-                    author = ""
-                    board = ""
-                    boardCode = ""
-                    boardTitle = ""
-                    boardResolvedFor = ""
-                    boardCandidates = emptyList()
-                    boardNotice = ""
-                    submitted = ""
-                    submittedAuthor = ""
-                    submittedBoard = ""
-                    submittedBoardTitle = ""
-                    page = 1
-                    lookupError = ""
-                }, modifier = Modifier.testTag("search-clear")) { Text("清空") }
-            }) else null,
-            modifier = Modifier.fillMaxWidth().testTag("search-query"),
-        )
-        if (mode == "all") {
-            OutlinedTextField(
-                value = author, onValueChange = { author = it }, label = { Text("作者（可选）") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submit() }),
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("search-author"),
-            )
-            OutlinedTextField(
-                value = board,
-                onValueChange = {
-                    board = it
-                    // A code resolved for other text must not survive an edit;
-                    // clearing it also lets the debounced preview re-resolve.
-                    if (it.trim() != boardResolvedFor) {
-                        boardCode = ""
-                        boardResolvedFor = ""
+    // The tagged box stays full-size, so the root pager's swipe from its centre
+    // is unaffected. A tap on blank space dismisses the IME without stealing
+    // the click: the gesture only observes the final pass and never consumes,
+    // so fields, chips and the horizontal pager keep their gestures.
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Box(
+            Modifier.widthIn(max = 760.dp).fillMaxSize().testTag("search-screen")
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                        if (down.isConsumed) return@awaitEachGesture
+                        // Watch the Final pass only, so the fields and rows have
+                        // already handled the tap and a scroll or a pager drag
+                        // has already consumed its moves. Nothing here is ever
+                        // consumed, so those gestures are left untouched.
+                        var tapped = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Final)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed) break
+                            if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                            if (!change.pressed) {
+                                tapped = true
+                                break
+                            }
+                        }
+                        if (tapped) dismissKeyboard()
                     }
-                    boardCandidates = emptyList()
-                    boardNotice = ""
                 },
-                label = { Text("版面（可选，如谈天说地或 Test）") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submit() }),
-                trailingIcon = if (board.isNotEmpty()) ({
-                    TextButton(onClick = {
-                        board = ""
-                        boardCode = ""
-                        boardTitle = ""
-                        boardResolvedFor = ""
-                        boardCandidates = emptyList()
-                        boardNotice = ""
-                    }, modifier = Modifier.testTag("search-board-clear")) { Text("清空") }
-                }) else null,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("search-board"),
-            )
-            // Show the scope that will actually be sent: the canonical code
-            // stays visible even when the reader typed a display name, and an
-            // empty scope is stated as the whole site rather than left blank.
-            val scopeText = when {
-                resolvingBoard -> "正在查找版面…"
-                boardCode.isNotBlank() && boardResolvedFor == board.trim() ->
-                    "搜索范围：" + (boardTitle.ifBlank { boardCode }) + "（" + boardCode + "）"
-                board.isBlank() -> "搜索范围：全站所有版面"
-                else -> "搜索范围：尚未确定"
-            }
-            Text(
-                scopeText,
-                Modifier.fillMaxWidth().padding(top = 2.dp).testTag("search-board-scope"),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (boardCandidates.isNotEmpty()) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (candidate in boardCandidates) {
-                        FilterChip(
-                            selected = false,
-                            onClick = { adoptBoard(candidate) },
-                            label = { Text(candidate.label) },
-                            modifier = Modifier.testTag("search-board-candidate-" + candidate.name),
-                        )
-                    }
-                }
-            }
-            if (boardNotice.isNotBlank()) {
-                Text(
-                    boardNotice,
-                    Modifier.fillMaxWidth().padding(top = 2.dp).testTag("search-board-notice"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-        }
-        Button(
-            onClick = submit,
-            enabled = when (mode) {
-                "user" -> query.isNotBlank() && !lookingUp
-                "all" -> (query.isNotBlank() || author.isNotBlank()) && !search.loading
-                else -> false
-            },
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("search-submit"),
         ) {
-            Text(when (mode) {
-                "user" -> "查找人物"
-                "all" -> when {
-                    board.isBlank() -> "开始全站搜索"
-                    boardCode.isNotBlank() && boardResolvedFor == board.trim() -> "在所选版面搜索"
-                    else -> "确定版面后搜索"
+            // One container scrolls the whole screen: the form rides away as the
+            // reader browses results, giving the list the full viewport, and comes
+            // back naturally at the top. Row-level padding lives on the rows
+            // themselves, so the list stays full-bleed.
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().testTag("search-results"),
+                state = listState,
+                contentPadding = PaddingValues(bottom = 12.dp),
+            ) {
+                item(key = "search-form") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for ((key, label) in listOf("ai" to "AI 搜索", "all" to "全站搜索", "user" to "人物搜索")) {
+                                FilterChip(
+                                    selected = mode == key,
+                                    onClick = { mode = key; lookupError = "" },
+                                    modifier = Modifier.testTag("search-mode-$key"),
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            label = {
+                                Text(when (mode) {
+                                    "user" -> "论坛 ID 或用户名"
+                                    "all" -> "输入标题关键词"
+                                    else -> "描述你想找的内容"
+                                })
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { submit() }),
+                            trailingIcon = if (query.isNotEmpty()) ({
+                                TextButton(onClick = {
+                                    query = ""
+                                    author = ""
+                                    board = ""
+                                    boardCode = ""
+                                    boardTitle = ""
+                                    boardResolvedFor = ""
+                                    boardCandidates = emptyList()
+                                    boardNotice = ""
+                                    submitted = ""
+                                    submittedAuthor = ""
+                                    submittedBoard = ""
+                                    submittedBoardTitle = ""
+                                    page = 1
+                                    lookupError = ""
+                                }, modifier = Modifier.testTag("search-clear")) { Text("清空") }
+                            }) else null,
+                            modifier = Modifier.fillMaxWidth().testTag("search-query"),
+                        )
+                        if (mode == "all") {
+                            OutlinedTextField(
+                                value = author, onValueChange = { author = it }, label = { Text("作者（可选）") }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { submit() }),
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("search-author"),
+                            )
+                            OutlinedTextField(
+                                value = board,
+                                onValueChange = {
+                                    board = it
+                                    // A code resolved for other text must not survive an edit;
+                                    // clearing it also lets the debounced preview re-resolve.
+                                    if (it.trim() != boardResolvedFor) {
+                                        boardCode = ""
+                                        boardResolvedFor = ""
+                                    }
+                                    boardCandidates = emptyList()
+                                    boardNotice = ""
+                                },
+                                label = { Text("版面（可选，如谈天说地或 Test）") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { submit() }),
+                                trailingIcon = if (board.isNotEmpty()) ({
+                                    TextButton(onClick = {
+                                        board = ""
+                                        boardCode = ""
+                                        boardTitle = ""
+                                        boardResolvedFor = ""
+                                        boardCandidates = emptyList()
+                                        boardNotice = ""
+                                    }, modifier = Modifier.testTag("search-board-clear")) { Text("清空") }
+                                }) else null,
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("search-board"),
+                            )
+                            // Show the scope that will actually be sent: the canonical code
+                            // stays visible even when the reader typed a display name, and an
+                            // empty scope is stated as the whole site rather than left blank.
+                            val scopeText = when {
+                                resolvingBoard -> "正在查找版面…"
+                                boardCode.isNotBlank() && boardResolvedFor == board.trim() ->
+                                    "搜索范围：" + (boardTitle.ifBlank { boardCode }) + "（" + boardCode + "）"
+                                board.isBlank() -> "搜索范围：全站所有版面"
+                                else -> "搜索范围：尚未确定"
+                            }
+                            Text(
+                                scopeText,
+                                Modifier.fillMaxWidth().padding(top = 2.dp).testTag("search-board-scope"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (boardCandidates.isNotEmpty()) {
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    for (candidate in boardCandidates) {
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { adoptBoard(candidate) },
+                                            label = { Text(candidate.label) },
+                                            modifier = Modifier.testTag("search-board-candidate-" + candidate.name),
+                                        )
+                                    }
+                                }
+                            }
+                            if (boardNotice.isNotBlank()) {
+                                Text(
+                                    boardNotice,
+                                    Modifier.fillMaxWidth().padding(top = 2.dp).testTag("search-board-notice"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = submit,
+                            enabled = when (mode) {
+                                "user" -> query.isNotBlank() && !lookingUp
+                                "all" -> (query.isNotBlank() || author.isNotBlank()) && !search.loading
+                                else -> false
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp).testTag("search-submit"),
+                        ) {
+                            Text(when (mode) {
+                                "user" -> "查找人物"
+                                "all" -> when {
+                                    board.isBlank() -> "开始全站搜索"
+                                    boardCode.isNotBlank() && boardResolvedFor == board.trim() -> "在所选版面搜索"
+                                    else -> "确定版面后搜索"
+                                }
+                                else -> "开始 AI 搜索"
+                            })
+                        }
+                    }
                 }
-                else -> "开始 AI 搜索"
-            })
-        }
-        when (mode) {
-            "ai" -> ReadingEmpty("AI 搜索尚未配置")
-            "user" -> if (lookupError.isNotEmpty()) ReadingFailure(lookupError, "search-user-retry", submit)
-                else if (lookingUp) LinearProgressIndicator(Modifier.fillMaxWidth())
-                else ReadingEmpty("输入完整论坛 ID 或用户名查找人物")
-            else -> {
-                if (submitted.isBlank() && submittedAuthor.isBlank()) {
-                    ReadingEmpty("输入关键词或作者开始搜索")
-                } else {
-                    // Keep the applied scope visible above the results so a
-                    // board-scoped search is never mistaken for a site-wide one.
-                    Text(
-                        if (submittedBoard.isBlank()) "范围：全站所有版面"
-                        else "范围：" + (submittedBoardTitle.ifBlank { submittedBoard }) + "（" + submittedBoard + "）",
-                        Modifier.fillMaxWidth().padding(top = 4.dp).testTag("search-scope"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    ReadingStatus(search, "search-retry")
-                    val result = search.value
-                    if (result != null) {
-                        if (result.optBoolean("Incomplete")) {
-                            ReadingFailure("部分结果 · ${result.optInt("FailedBoards")} 个版面加载失败", "search-partial-retry", search::refresh)
+                when (mode) {
+                    "ai" -> item(key = "search-ai-empty") { ReadingEmpty("AI 搜索尚未配置") }
+                    "user" -> item(key = "search-user-state") {
+                        if (lookupError.isNotEmpty()) ReadingFailure(lookupError, "search-user-retry", submit)
+                        else if (lookingUp) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+                        else ReadingEmpty("输入完整论坛 ID 或用户名查找人物")
+                    }
+                    else -> {
+                        if (submitted.isBlank() && submittedAuthor.isBlank()) {
+                            item(key = "search-all-empty") { ReadingEmpty("输入关键词或作者开始搜索") }
+                        } else {
+                            // Keep the applied scope visible above the results so a
+                            // board-scoped search is never mistaken for a site-wide one.
+                            item(key = "search-results-header") {
+                                Column(Modifier.fillMaxWidth()) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    Text(
+                                        if (submittedBoard.isBlank()) "范围：全站所有版面"
+                                        else "范围：" + (submittedBoardTitle.ifBlank { submittedBoard }) + "（" + submittedBoard + "）",
+                                        Modifier.fillMaxWidth().padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 4.dp)
+                                            .testTag("search-scope"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    ReadingStatus(search, "search-retry")
+                                    if (result != null) {
+                                        if (result.optBoolean("Incomplete")) {
+                                            ReadingFailure(
+                                                "部分结果 · ${result.optInt("FailedBoards")} 个版面加载失败",
+                                                "search-partial-retry", search::refresh,
+                                            )
+                                        }
+                                        if (result.optBoolean("Truncated")) {
+                                            Text(
+                                                "全站结果受逐版查询上限限制",
+                                                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (result != null) {
+                                if (articles.isEmpty()) {
+                                    item(key = "search-no-results") { ReadingEmpty("没有找到主题") }
+                                } else {
+                                    itemsIndexed(articles) { _, article -> ReadingArticleRow(article, open = open) }
+                                }
+                                item(key = "search-pager") { ReadingPager(pager, page, !search.loading) { page = it } }
+                            }
                         }
-                        if (result.optBoolean("Truncated")) {
-                            Text("全站结果受逐版查询上限限制", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
-                        }
-                        val articles = result.readingArray("Articles")
-                        val pager = result.readingObject("Pagination")
-                        val loadedPage = pager.optInt("page_current_count")
-                        val listState = rememberLazyListState()
-                        var previousPage by rememberSaveable { mutableIntStateOf(0) }
-                        var previousQuery by rememberSaveable { mutableStateOf("") }
-                        val resultKey = submitted + "\u0000" + submittedAuthor + "\u0000" + submittedBoard
-                        LaunchedEffect(loadedPage, resultKey) {
-                            if (previousPage > 0 && (previousPage != loadedPage || previousQuery != resultKey)) listState.scrollToItem(0)
-                            previousPage = loadedPage
-                            previousQuery = resultKey
-                        }
-                        LazyColumn(Modifier.weight(1f).testTag("search-results"), state = listState) {
-                            if (articles.isEmpty()) item { ReadingEmpty("没有找到主题") }
-                            itemsIndexed(articles) { _, article -> ReadingArticleRow(article, open = open) }
-                        }
-                        ReadingPager(pager, page, !search.loading) { page = it }
                     }
                 }
             }
         }
+    }
+    // A new query starts at the top; a new page of the same query jumps past the
+    // form to the results header. The first search of a session lands on the
+    // results too, so a short screen shows what was asked for instead of only
+    // the form. Returning from a thread changes neither key, so the saved
+    // position is kept.
+    LaunchedEffect(loadedPage, resultKey) {
+        if (loadedPage > 0) {
+            when {
+                previousPage > 0 && previousQuery == resultKey && previousPage != loadedPage -> listState.scrollToItem(1)
+                previousPage > 0 && previousQuery != resultKey -> listState.scrollToItem(0)
+                previousPage == 0 -> listState.scrollToItem(1)
+            }
+            previousPage = loadedPage
+            previousQuery = resultKey
+        }
+    }
+    // Scrolling the results away also puts the keyboard away.
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) dismissKeyboard()
     }
 }
 
@@ -943,36 +1110,42 @@ private fun ReadingBoard(
             state = list,
         ) {
             item {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    Text(value.readingText("description").ifBlank { route.label.ifBlank { boardName } }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Row(Modifier.horizontalScroll(rememberScrollState())) {
-                        TextButton(onClick = doRefresh, enabled = !pages.loading) { Text("刷新") }
-                        TextButton(
-                            onClick = {
-                                changingFavorite = true
-                                favoriteError = ""
-                                scope.launch {
-                                    try {
-                                        model.readData("SetFavorite", readingArgs("board" to boardName, "directory" to "0", "favorite" to !favorite))
-                                        favoriteOverride = !favorite
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (failure: Exception) {
-                                        favoriteError = failure.message.orEmpty().ifBlank { "收藏操作失败" }
-                                    } finally {
-                                        changingFavorite = false
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text(value.readingText("description").ifBlank { route.label.ifBlank { boardName } }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TextButton(onClick = doRefresh, enabled = !pages.loading) { Text("刷新") }
+                            TextButton(
+                                onClick = {
+                                    changingFavorite = true
+                                    favoriteError = ""
+                                    scope.launch {
+                                        try {
+                                            model.readData("SetFavorite", readingArgs("board" to boardName, "directory" to "0", "favorite" to !favorite))
+                                            favoriteOverride = !favorite
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (failure: Exception) {
+                                            favoriteError = failure.message.orEmpty().ifBlank { "收藏操作失败" }
+                                        } finally {
+                                            changingFavorite = false
+                                        }
                                     }
-                                }
-                            },
-                            enabled = !changingFavorite,
-                            modifier = Modifier.testTag("board-favorite"),
-                        ) { Text(if (favorite) "取消收藏" else "收藏版面") }
-                        if (!value.optBoolean("is_read_only") && value.optBoolean("allow_post", true)) {
-                            TextButton(onClick = { open(Route("compose", "发帖", board = boardName)) }) { Text("发帖") }
+                                },
+                                enabled = !changingFavorite,
+                                modifier = Modifier.testTag("board-favorite"),
+                            ) { Text(if (favorite) "取消收藏" else "收藏版面") }
+                            if (!value.optBoolean("is_read_only") && value.optBoolean("allow_post", true)) {
+                                TextButton(onClick = { open(Route("compose", "发帖", board = boardName)) }) { Text("发帖") }
+                            }
                         }
+                        if (favoriteError.isNotBlank()) ReadingFailure(favoriteError, "board-favorite-error")
                     }
-                    if (favoriteError.isNotBlank()) ReadingFailure(favoriteError, "board-favorite-error")
                 }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
             val (pinned, regular) = articles.partition { it.optBoolean("is_top") }
             if (pinned.isNotEmpty()) item {
@@ -981,6 +1154,7 @@ private fun ReadingBoard(
                 ReadingRow(
                     if (pinnedOpen) "▾ 收起置顶主题（${pinned.size}）" else "▸ 查看置顶主题（${pinned.size}）",
                     tag = "board-pinned",
+                    surfaceColor = MaterialTheme.colorScheme.surfaceVariant,
                 ) { pinnedOpen = !pinnedOpen }
             }
             if (pinnedOpen) itemsIndexed(pinned) { _, article -> ReadingArticleRow(article, boardName, selectedThread, openThread) }
@@ -1015,10 +1189,11 @@ private fun ReadingTopRow(article: JSONObject, fallbackBoard: String, open: (Rou
     ).filter(String::isNotBlank).joinToString(" · ")
     val replies = article.optInt("reply_count", article.optInt("num"))
     Row(
-        Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp)
+            .background(MaterialTheme.colorScheme.surface)
             .testTag("top-article-${readingArticleIdentity(article, fallbackBoard).replace('\u0000', '-')}")
             .clickable { open(route) }
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -1032,7 +1207,7 @@ private fun ReadingTopRow(article: JSONObject, fallbackBoard: String, open: (Rou
             if (meta.isNotBlank()) {
                 Text(
                     meta,
-                    Modifier.padding(top = 2.dp),
+                    Modifier.padding(top = 4.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1040,15 +1215,21 @@ private fun ReadingTopRow(article: JSONObject, fallbackBoard: String, open: (Rou
                 )
             }
         }
-        Text(
-            "$replies 回复",
-            Modifier.padding(start = 12.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.padding(start = 12.dp),
+        ) {
+            Text(
+                "$replies 回复",
+                Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
     }
-    HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant)
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable
