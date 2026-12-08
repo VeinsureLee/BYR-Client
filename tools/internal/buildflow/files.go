@@ -136,3 +136,36 @@ func zipDirectory(source, destination, executable string) (err error) {
 		return closeErr
 	})
 }
+
+// carryUserData copies an existing user data directory into a freshly built
+// bundle. A missing source is not an error; an existing destination wins.
+func carryUserData(from, to string) error {
+	info, err := os.Stat(from)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+	if _, err := os.Stat(to); err == nil {
+		return nil
+	}
+	return filepath.WalkDir(from, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		relative, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(to, relative)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0700)
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0600)
+	})
+}

@@ -49,6 +49,11 @@ func (a *App) forgetAccount(username string) {
 
 func (a *App) resetAccountUI() {
 	a.cancelThreadPreflight()
+	a.resetAIForAccountSwitch()
+	a.threadReplyDraft = ""
+	a.threadReplyTargetID = ""
+	a.threadReplyTargetLabel = ""
+	a.threadReplyUnknown = false
 	a.clearImages()
 	a.imageView = ""
 	a.imageScale = 1

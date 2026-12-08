@@ -30,7 +30,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	services, err := bootstrap.New(bootstrap.Config{BaseURL: os.Getenv("BYR_BASE_URL"), Storage: platform.FileState{Path: filepath.Join(dataDir, "state.json")}, Credentials: platform.Credentials{}})
+	services, err := bootstrap.New(bootstrap.Config{
+		BaseURL:     os.Getenv("BYR_BASE_URL"),
+		Storage:     platform.FileState{Path: filepath.Join(dataDir, "state.json")},
+		Credentials: platform.Credentials{},
+		AISecrets:   platform.AISecrets{},
+		AIHistory:   platform.NewAIHistoryStore(filepath.Join(dataDir, "ai-history")),
+		AIMemory:    platform.NewAIMemoryStore(filepath.Join(dataDir, "ai-memory")),
+	})
 	if err != nil {
 		log.Fatal(err)
 	}

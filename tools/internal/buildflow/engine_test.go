@@ -349,3 +349,23 @@ func TestCrossCompiledArchiveMakesUnixEntryAndInstallerExecutable(t *testing.T) 
 		}
 	}
 }
+
+func TestCarryUserDataKeepsStateAndSkipsExisting(t *testing.T) {
+	root := t.TempDir()
+	from, to := filepath.Join(root, "old", "data"), filepath.Join(root, "new", "data")
+	if err := os.MkdirAll(from, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(from, "state.json"), []byte(`{"version":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := carryUserData(from, to); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(to, "state.json")); err != nil || string(b) != `{"version":1}` {
+		t.Fatalf("state not carried: %q %v", b, err)
+	}
+	if err := carryUserData(filepath.Join(root, "missing"), filepath.Join(root, "x")); err != nil {
+		t.Fatal(err)
+	}
+}

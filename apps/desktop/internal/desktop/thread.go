@@ -51,6 +51,10 @@ func (a *App) loadThreadPage(page int) {
 		a.thread = forum.Thread{}
 		a.threadModels = nil
 		a.threadAnchorID = ""
+		a.threadReplyDraft = ""
+		a.threadReplyTargetID = ""
+		a.threadReplyTargetLabel = ""
+		a.threadReplyUnknown = false
 		a.resetThreadResourcePreflight()
 	}
 	a.threadScrollPending = r.Sub != "" && !refresh
@@ -391,8 +395,92 @@ func (a *App) threadView(c *ui.Context, width float32) {
 			}
 			a.postView(c, i-1, a.thread.Articles[i-1], width)
 		}).Label("帖子正文").FillWidth().Grow(1).Gap(12)
-		a.pager(c, a.thread.Pagination, a.pageNumber)
+		a.threadFooterBar(c)
 		a.finishRefreshFrame()
+	})
+}
+
+func (a *App) threadFooterBar(c *ui.Context) {
+	if a.thread.ID == "" {
+		a.pager(c, a.thread.Pagination, a.pageNumber)
+		return
+	}
+	targetID := a.threadReplyTargetID
+	if targetID == "" {
+		targetID = a.route.ID
+	}
+	placeholder := "快捷回复…"
+	if a.threadReplyTargetLabel != "" {
+		placeholder = "回复 " + a.threadReplyTargetLabel + "…"
+	}
+	ui.Column(c.Key("thread-quick-reply")).FillWidth().Gap(4).Children(func() {
+		if a.threadReplyUnknown {
+			ui.Text(c, "回复状态未确认，请先刷新主题核实后再试").FontSize(12).TextColor(c.Theme().Danger)
+		}
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			if a.threadReplyTargetLabel != "" {
+				if a.control(c.Key("thread-reply-clear-target"), a.threadReplyTargetLabel, "close", tonal).
+					Padding(4, 8).MinHeight(32).Clicked() {
+					a.threadReplyTargetID = ""
+					a.threadReplyTargetLabel = ""
+				}
+			}
+			in := a.themedTextInput(c, &a.threadReplyDraft).Label("快捷回复输入框").Placeholder(placeholder).
+				Grow(1).MinWidth(120).Disabled(a.busy || a.threadReplyUnknown)
+			submit := func() {
+				body := strings.TrimSpace(a.threadReplyDraft)
+				if body == "" || a.busy || a.threadReplyUnknown {
+					return
+				}
+				board := a.threadBoard()
+				title := a.threadTitle()
+				if title == "" {
+					title = "Re:"
+				} else if !strings.HasPrefix(strings.ToLower(title), "re:") {
+					title = "Re: " + title
+				}
+				post := forum.Post{
+					Board:   board,
+					Title:   title,
+					Content: a.threadReplyDraft,
+					ReplyID: targetID,
+				}
+				a.run("发送回复", func(ctx context.Context) (func(), error) {
+					res, err := a.Core.Publish(ctx, post, "")
+					if err != nil {
+						if errors.Is(err, application.ErrStaleSession) || errors.Is(err, context.Canceled) {
+							return nil, err
+						}
+						return func() {
+							if isMailCommitUnknown(err) {
+								a.threadReplyUnknown = true
+							}
+							a.fail(err)
+						}, nil
+					}
+					return func() {
+						a.threadReplyDraft = ""
+						a.threadReplyTargetID = ""
+						a.threadReplyTargetLabel = ""
+						a.threadReplyUnknown = false
+						if res.LocalError != nil {
+							a.notice("回复已提交，但本地草稿清理失败")
+						} else {
+							a.notice("回复已发送")
+						}
+						a.loadThreadPage(a.route.Number)
+					}, nil
+				})
+			}
+			if in.Submitted() {
+				submit()
+			}
+			if a.control(c.Key("thread-quick-send"), "发送回复", "send", filled).
+				Disabled(a.busy || a.threadReplyUnknown || strings.TrimSpace(a.threadReplyDraft) == "").Clicked() {
+				submit()
+			}
+			a.pager(c, a.thread.Pagination, a.pageNumber)
+		})
 	})
 }
 
@@ -570,7 +658,30 @@ func (a *App) postView(c *ui.Context, index int, v forum.Article, width float32)
 						a.threadMeta(c, t)
 					}
 					if model.replyPosition > 0 {
-						a.threadMeta(c, fmt.Sprintf("回复 #%d %s", model.replyPosition, model.replyAuthor))
+						replyText := fmt.Sprintf("回复 #%d %s", model.replyPosition, model.replyAuthor)
+						replyTargetIdx := -1
+						replyID := string(v.ReplyID)
+						for idx, art := range a.thread.Articles {
+							if string(art.ID) == replyID {
+								replyTargetIdx = idx
+								break
+							}
+						}
+						if replyTargetIdx >= 0 {
+							jmp := ui.ButtonBase(c.Key("jump-reply-"+string(v.ID))).Label(replyText).Row().
+								Padding(1, 6).Radius(6).TextColor(c.Theme().Accent)
+							if jmp.Hovered() {
+								jmp.Background(accentSurface(c))
+							}
+							jmp.Children(func() {
+								ui.Text(c, replyText).FontSize(a.textSize(c, 12)).SingleLine()
+							})
+							if jmp.Clicked() {
+								a.desktopListState(a.threadListKey()).ScrollTo(replyTargetIdx+1, ui.Start)
+							}
+						} else {
+							a.threadMeta(c, replyText)
+						}
 					}
 				})
 			})
@@ -607,6 +718,25 @@ func (a *App) postView(c *ui.Context, index int, v forum.Article, width float32)
 				a.navigate(Route{Page: "compose", Name: a.threadBoard(), ID: string(v.ID), Sub: "reply"}, true)
 			})
 			a.action(c, "复制正文", "copy", quiet, func() { a.copyPost(v) })
+			a.action(c, "问 AI", "robot", tonal, func() {
+				plain := strings.TrimSpace(model.plain)
+				if plain == "" {
+					plain = strings.TrimSpace(v.Content)
+				}
+				a.openAIWithQuote(application.AIQuote{
+					Kind:        "floor",
+					UserID:      string(v.Author.ID),
+					Board:       a.threadBoard(),
+					BoardTitle:  a.thread.BoardDescription,
+					ThreadID:    a.route.ID,
+					ThreadTitle: a.threadTitle(),
+					FloorID:     string(v.ID),
+					Position:    int(v.Position),
+					Author:      v.Author.DisplayName(),
+					PostTime:    formatTime(v.PostTime),
+					Content:     plain,
+				})
+			})
 			if manage {
 				a.action(c, "编辑", "edit", quiet, func() {
 					a.navigate(Route{Page: "compose", Name: a.threadBoard(), ID: string(v.ID), Sub: "edit"}, true)

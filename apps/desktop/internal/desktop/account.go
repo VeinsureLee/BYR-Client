@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/VeinsureLee/BYR-Client/core/appearance"
+	"github.com/VeinsureLee/BYR-Client/core/application"
 	"github.com/VeinsureLee/BYR-Client/core/forum"
 	"github.com/VeinsureLee/BYR-Client/core/local"
 	"github.com/VeinsureLee/BYR-Client/core/resources/fonts"
@@ -122,7 +123,25 @@ func (a *App) userView(c *ui.Context) {
 					} else {
 						if !u.Anonymous() && u.ID != "" {
 							a.action(c, "发私信", "send", filled, func() {
-								a.navigate(Route{Page: "mail-compose", Name: string(u.ID)}, true)
+								a.navigate(Route{Page: "chat", Name: string(u.ID)}, true)
+							})
+							a.action(c, "问 AI", "robot", tonal, func() {
+								var lines []string
+								for _, f := range userProfileFields(u) {
+									if strings.TrimSpace(f.value) != "" {
+										lines = append(lines, f.label+"："+f.value)
+									}
+								}
+								summary := strings.Join(lines, "\n")
+								if summary == "" {
+									summary = "北邮人论坛用户 " + string(u.ID)
+								}
+								a.openAIWithQuote(application.AIQuote{
+									Kind:    "user",
+									UserID:  string(u.ID),
+									Author:  u.DisplayName(),
+									Content: summary,
+								})
 							})
 							a.action(c, "加入黑名单", "alert", destructive, func() {
 								a.confirm = &confirmation{text: "将 " + u.DisplayName() + " 加入黑名单？", run: func() {
@@ -141,7 +160,137 @@ func (a *App) userView(c *ui.Context) {
 					}
 				})
 			})
+			if !u.Anonymous() && u.ID != "" {
+				a.userHistoryPostsSection(c, u)
+			}
 		})
+	})
+}
+
+func (a *App) userHistoryPostsSection(c *ui.Context, u forum.User) {
+	authorID := string(u.ID)
+	cacheKey := authorID
+	if a.route.Page == "self" {
+		cacheKey = "__self__"
+	}
+	st := a.userPostsStateFor(cacheKey)
+	totalPosts := 0
+	for _, b := range st.batches {
+		totalPosts += len(b.Articles)
+	}
+
+	ui.Column(c.Key("profile-posts-"+cacheKey)).FillWidth().Padding(16).Gap(10).
+		Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(14).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, "历史发帖").FontSize(16).Bold()
+				subtitle := "按版面顺序逐个查找，单次凑满 4 篇即停，可按需继续加载"
+				if st.started {
+					updated := ""
+					if !st.updatedAt.IsZero() {
+						updated = " · 更新于 " + st.updatedAt.Format("15:04")
+					}
+					if st.totalBoards > 0 {
+						subtitle = fmt.Sprintf("已检查 %d / %d 个版面 · 已找到 %d 篇%s", st.scanned, st.totalBoards, totalPosts, updated)
+					} else {
+						subtitle = "正在准备版面目录…"
+					}
+				}
+				ui.Text(c, subtitle).FontSize(12).TextColor(c.Theme().TextMuted)
+			})
+			if !st.started {
+				if a.control(c.Key("profile-posts-load"), "查看历史发帖", "search", filled).Clicked() {
+					a.loadNextUserPostsBatch(cacheKey, authorID, false)
+				}
+			} else {
+				if a.control(c.Key("profile-posts-refresh"), "更新历史发帖", "refresh", quiet).Disabled(st.loading).Clicked() {
+					a.refreshUserPostsCache(cacheKey, authorID)
+				}
+			}
+		})
+
+		for _, batch := range st.batches {
+			batch := batch
+			boardTitle := batch.BoardDescription
+			if strings.TrimSpace(boardTitle) == "" {
+				boardTitle = batch.Board
+			}
+			header := fmt.Sprintf("%s（%s）", boardTitle, batch.Board)
+			if batch.BoardTotalPages > 1 {
+				header = fmt.Sprintf("%s（%s · 第 %d/%d 页）", boardTitle, batch.Board, batch.BoardPage, batch.BoardTotalPages)
+			}
+			ui.Column(c.Key(fmt.Sprintf("upost-batch-%s-%d", batch.Board, batch.BoardPage))).FillWidth().
+				Background(c.Theme().Background).Border(1, c.Theme().Border).Radius(10).Children(func() {
+				ui.Row(c).FillWidth().Padding(8, 12).AlignItems(ui.Center).Children(func() {
+					textLink(c, header, func() {
+						a.navigate(Route{Page: "board", Name: batch.Board}, true)
+					}, a.busy)
+					ui.Textf(c, "%d 篇", len(batch.Articles)).FontSize(11).TextColor(c.Theme().TextMuted)
+				})
+				for _, art := range batch.Articles {
+					art := art
+					ui.Divider(c)
+					ui.Column(c.Key("upost-"+batch.Board+"-"+string(art.ID))).FillWidth().Padding(8, 12).Gap(3).Children(func() {
+						title := strings.TrimSpace(art.Title)
+						if title == "" {
+							title = "未命名主题"
+						}
+						textLink(c, title, func() {
+							a.openArticle(art)
+						}, a.busy)
+						meta := []string{}
+						if t := formatTime(art.PostTime); t != "" {
+							meta = append(meta, t)
+						}
+						meta = append(meta, fmt.Sprintf("%d 回复", art.ReplyCount))
+						ui.Text(c, strings.Join(meta, " · ")).FontSize(11).TextColor(c.Theme().TextMuted)
+					})
+				}
+			})
+		}
+
+		if st.started {
+			switch {
+			case st.loading:
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Spinner(c).Size(16, 16)
+					label := "正在顺序查找历史发帖…"
+					if st.totalBoards > 0 {
+						checking := st.checkingBoard
+						if checking == "" {
+							checking = "…"
+						}
+						label = fmt.Sprintf("顺序查找中（已查 %d/%d · %s）", st.scanned, st.totalBoards, checking)
+					}
+					ui.Text(c, label).FontSize(12).TextColor(c.Theme().TextMuted).Grow(1)
+					if a.control(c.Key("profile-posts-stop"), "停止查找", "stop", quiet).Clicked() {
+						if st.cancel != nil {
+							st.cancel()
+							st.cancel = nil
+						}
+						st.serial++
+						st.loading = false
+					}
+				})
+			case st.err != "":
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, st.err).FontSize(12).TextColor(c.Theme().Danger).Grow(1)
+					if a.control(c.Key("profile-posts-retry"), "重试", "refresh", quiet).Clicked() {
+						a.loadNextUserPostsBatch(cacheKey, authorID, false)
+					}
+				})
+			case st.hasMore:
+				if a.control(c.Key("profile-posts-more"), "继续查找下一批", "search", tonal).Clicked() {
+					a.loadNextUserPostsBatch(cacheKey, authorID, false)
+				}
+			default:
+				doneMsg := fmt.Sprintf("已检查全部 %d 个版面", st.totalBoards)
+				if totalPosts == 0 {
+					doneMsg = fmt.Sprintf("已检查全部 %d 个版面，未找到公开历史发帖", st.totalBoards)
+				}
+				ui.Text(c, doneMsg).FontSize(12).TextColor(c.Theme().TextMuted)
+			}
+		}
 	})
 }
 func (a *App) logout() {
@@ -319,6 +468,33 @@ func (a *App) settingsView(c *ui.Context) {
 						value := p.FontScale
 						save(local.PreferencePatch{FontScale: &value})
 					})
+				})
+			})
+			ui.Column(c).FillWidth().Padding(16).Gap(10).
+				Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(14).Children(func() {
+				ui.Text(c, "AI 助手").FontSize(16).Bold()
+				aiSub := "配置 Kimi、GLM、DeepSeek 密钥与站外联网搜索"
+				if a.ai.settings.Configured {
+					aiSub = "已配置 · 当前默认 " + shortAIProviderName(a.ai.settings.ActiveProvider, a.ai.settings.ActiveProvider)
+				}
+				ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(c, "AI 模型与 API Key").FontSize(14).Bold()
+						ui.Text(c, aiSub).FontSize(12).TextColor(c.Theme().TextMuted)
+					})
+					if a.control(c.Key("settings-ai-config"), "配置 API Key", "robot", tonal).Clicked() {
+						a.navigate(Route{Page: "ai-settings"}, true)
+					}
+				})
+				ui.Divider(c)
+				ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(c, "AI 记忆与偏好").FontSize(14).Bold()
+						ui.Text(c, "管理长期记忆、跨对话历史记忆与回答风格").FontSize(12).TextColor(c.Theme().TextMuted)
+					})
+					if a.control(c.Key("settings-ai-memory"), "管理记忆与偏好", "star", quiet).Clicked() {
+						a.navigate(Route{Page: "ai-memory"}, true)
+					}
 				})
 			})
 			ui.Column(c).FillWidth().Padding(16).Gap(10).

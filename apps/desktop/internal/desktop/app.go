@@ -140,6 +140,12 @@ type App struct {
 	infoText                string
 	imageScale              float32
 	emojiPage               int
+	ai                      aiState
+	userPosts               map[string]*userPostsCache
+	threadReplyDraft        string
+	threadReplyTargetID     string
+	threadReplyTargetLabel  string
+	threadReplyUnknown      bool
 	SystemDark              func() bool
 }
 type confirmation struct {
@@ -149,7 +155,7 @@ type confirmation struct {
 
 func New(core *application.App, device Device, update func(func())) *App {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &App{Core: core, Version: "开发版", device: device, update: update, ctx: ctx, close: cancel, route: Route{Page: "login"}, remember: true, searchMode: "all", images: map[string]*imageEntry{}, expandedPosts: map[listKey]map[string]bool{}, pinnedExpanded: map[listKey]bool{}, expandedMessages: map[string]bool{}, listStates: make(map[listKey]*ui.ListState), homeScrolls: make(map[string]*ui.ScrollState), imageScale: 1, score: "10"}
+	return &App{Core: core, Version: "开发版", device: device, update: update, ctx: ctx, close: cancel, route: Route{Page: "login"}, remember: true, searchMode: "all", images: map[string]*imageEntry{}, expandedPosts: map[listKey]map[string]bool{}, pinnedExpanded: map[listKey]bool{}, expandedMessages: map[string]bool{}, listStates: make(map[listKey]*ui.ListState), homeScrolls: make(map[string]*ui.ScrollState), imageScale: 1, score: "10", ai: newAIState(), userPosts: make(map[string]*userPostsCache)}
 }
 
 // Start is explicit so constructing and testing a view never logs in or sends
@@ -178,6 +184,8 @@ func (a *App) Close() {
 		a.cancel()
 	}
 	a.cancelThreadPreflight()
+	a.cancelAIStream()
+	a.cancelAllUserPostScans()
 	a.saveDraft()
 	a.clearImages()
 }
@@ -520,6 +528,10 @@ func (a *App) title() string {
 		return "黑名单"
 	case "settings":
 		return "设置"
+	case "ai-settings":
+		return "AI 模型与 API Key"
+	case "ai-memory":
+		return "AI 记忆与偏好"
 	case "accounts":
 		return "账号管理"
 	case "vote":
@@ -565,6 +577,10 @@ func (a *App) page(c *ui.Context) {
 		a.blacklistView(c)
 	case "settings":
 		a.settingsView(c)
+	case "ai-settings":
+		a.aiSettingsView(c)
+	case "ai-memory":
+		a.aiMemoryView(c)
 	case "accounts":
 		a.accountsView(c)
 	case "vote":
@@ -590,6 +606,14 @@ func (a *App) refreshCurrent() {
 	if a.route.Page == "search" {
 		a.pageJump = ""
 		a.refreshSearch()
+		return
+	}
+	if a.route.Page == "ai-settings" {
+		a.refreshAISettingsAsync()
+		return
+	}
+	if a.route.Page == "ai-memory" {
+		a.loadAIMemoryAsync()
 		return
 	}
 	a.route.Number = 1
@@ -660,6 +684,12 @@ func (a *App) load() {
 			}
 			return func() { a.user = v }, err
 		})
+	case "settings":
+		a.refreshAISettingsAsync()
+	case "ai-settings":
+		a.refreshAISettingsAsync()
+	case "ai-memory":
+		a.loadAIMemoryAsync()
 	case "accounts":
 		a.loadData("加载账号列表", func(ctx context.Context) (func(), error) {
 			accounts, err := a.Core.SavedAccounts(ctx)

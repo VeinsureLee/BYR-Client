@@ -3,7 +3,10 @@ package application
 import (
 	"context"
 	"errors"
+	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/VeinsureLee/BYR-Client/core/forum"
 )
@@ -142,8 +145,79 @@ func (a *App) LoadAllBoards(ctx context.Context) ([]forum.Board, error) {
 
 func (a *App) LoadTopTen(ctx context.Context) (forum.Widget, error) {
 	return runBound(a, ctx, func(requestCtx context.Context, _ Credential) (forum.Widget, error) {
-		return a.forum.TopTen(requestCtx)
+		widget, err := a.forum.TopTen(requestCtx)
+		if err != nil {
+			return widget, err
+		}
+		for i := range widget.Articles {
+			title, count := splitTrailingCount(widget.Articles[i].Title)
+			widget.Articles[i].Title = title
+			if widget.Articles[i].ReplyCount == 0 && count > 0 {
+				widget.Articles[i].ReplyCount = forum.Number(count)
+			}
+		}
+		a.fillBoardDescriptions(requestCtx, widget.Articles)
+		return widget, nil
 	})
+}
+
+var trailingCount = regexp.MustCompile(`\s*[(（]\s*(\d+)\s*[)）]\s*$`)
+
+// splitTrailingCount removes the "(123)" the top-ten widget appends to a
+// title, returning the cleaned title and the number it carried.
+func splitTrailingCount(title string) (string, int) {
+	m := trailingCount.FindStringSubmatchIndex(title)
+	if m == nil {
+		return title, 0
+	}
+	n, _ := strconv.Atoi(title[m[2]:m[3]])
+	cleaned := strings.TrimSpace(title[:m[0]])
+	if cleaned == "" {
+		return title, 0
+	}
+	return cleaned, n
+}
+
+// fillBoardDescriptions gives feed rows their Chinese board name when the
+// widget omitted it, using the shared board directory (cached, best effort).
+func (a *App) fillBoardDescriptions(ctx context.Context, articles []forum.Article) {
+	missing := false
+	for _, article := range articles {
+		if article.BoardDescription == "" && article.Board != "" {
+			missing = true
+			break
+		}
+	}
+	if !missing {
+		return
+	}
+	loadCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	snap, err := a.loadStructure(loadCtx, a.SessionInfo().Generation, false)
+	if err != nil || snap == nil {
+		return
+	}
+	names := make(map[string]string, len(snap.boards))
+	for _, entry := range snap.boards {
+		if entry.Board.Description != "" {
+			names[strings.ToLower(entry.Board.Name)] = entry.Board.Description
+		}
+	}
+	for i := range articles {
+		if articles[i].BoardDescription == "" {
+			articles[i].BoardDescription = names[strings.ToLower(articles[i].Board)]
+		}
+	}
+}
+
+// fillReplyCounts covers servers that report only id_count (articles in the
+// thread) for list rows: replies are everything after the first post.
+func fillReplyCounts(articles []forum.Article) {
+	for i := range articles {
+		if articles[i].ReplyCount == 0 && articles[i].IDCount > 1 {
+			articles[i].ReplyCount = articles[i].IDCount - 1
+		}
+	}
 }
 
 func (a *App) LoadRecommendations(ctx context.Context) (forum.Recommendations, error) {
@@ -154,7 +228,13 @@ func (a *App) LoadRecommendations(ctx context.Context) (forum.Recommendations, e
 
 func (a *App) LoadTimeline(ctx context.Context, page forum.Page) (forum.ArticleList, error) {
 	return runBound(a, ctx, func(requestCtx context.Context, _ Credential) (forum.ArticleList, error) {
-		return a.forum.FavorPosts(requestCtx, page)
+		list, err := a.forum.FavorPosts(requestCtx, page)
+		if err != nil {
+			return list, err
+		}
+		fillReplyCounts(list.Articles)
+		a.fillBoardDescriptions(requestCtx, list.Articles)
+		return list, nil
 	})
 }
 

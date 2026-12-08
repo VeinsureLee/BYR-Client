@@ -37,6 +37,10 @@ var icons = func() map[string]*ui.SVG {
 		"poll":     `<path d="M4 20V11M10 20V4M16 20v-6M22 20H2"/>`,
 		"bet":      `<path d="M8 21h8M12 17v4M7 4h10v4a5 5 0 0 1-10 0ZM7 6H4a2 2 0 0 0 2 3h1M17 6h3a2 2 0 0 1-2 3h-1"/>`,
 		"send":     `<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>`,
+		"robot":    `<path d="M12 3v3M4 12H2M22 12h-2"/><rect x="4" y="6" width="16" height="13" rx="3"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><path d="M9 16h6"/>`,
+		"globe":    `<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/>`,
+		"stop":     `<rect x="6" y="6" width="12" height="12" rx="2"/>`,
+		"sidebar":  `<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>`,
 	}
 	out := make(map[string]*ui.SVG, len(paths))
 	for name, path := range paths {
