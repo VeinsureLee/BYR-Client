@@ -21,6 +21,8 @@ internal data class ForumExtendedColors(
     val warning: Color,
     val warningContainer: Color,
     val subtleSurface: Color,
+    val aiActionContainer: Color,
+    val onAiActionContainer: Color,
 )
 
 private val LightExtendedColors = ForumExtendedColors(
@@ -29,6 +31,8 @@ private val LightExtendedColors = ForumExtendedColors(
     warning = Color(0xFF855300),
     warningContainer = Color(0xFFFFF3D8),
     subtleSurface = Color(0xFFEDF1F5),
+    aiActionContainer = Color(0xFF255DA8),
+    onAiActionContainer = Color.White,
 )
 
 private val DarkExtendedColors = ForumExtendedColors(
@@ -37,14 +41,20 @@ private val DarkExtendedColors = ForumExtendedColors(
     warning = Color(0xFFF3CB80),
     warningContainer = Color(0xFF372E21),
     subtleSurface = Color(0xFF242D38),
+    aiActionContainer = Color(0xFFA8C8FF),
+    onAiActionContainer = Color(0xFF142B4B),
 )
 
 private val NailongLightExtendedColors = LightExtendedColors.copy(
     subtleSurface = Color(0xFFFFF4D1),
+    aiActionContainer = Color(0xFFFFD34F),
+    onAiActionContainer = Color(0xFF30240B),
 )
 
 private val NailongDarkExtendedColors = DarkExtendedColors.copy(
     subtleSurface = Color(0xFF203428),
+    aiActionContainer = Color(0xFF9CD98C),
+    onAiActionContainer = Color(0xFF102015),
 )
 
 internal val LocalForumColors = staticCompositionLocalOf { LightExtendedColors }
@@ -277,6 +287,22 @@ internal fun ForumTheme(
     val extended = when {
         scheme == "nailong-yellow" && dark -> NailongDarkExtendedColors
         scheme == "nailong-yellow" -> NailongLightExtendedColors
+        scheme == "pine" && dark -> DarkExtendedColors.copy(
+            aiActionContainer = Color(0xFF94D9B5),
+            onAiActionContainer = Color(0xFF142B20),
+        )
+        scheme == "pine" -> LightExtendedColors.copy(
+            aiActionContainer = Color(0xFF26654C),
+            onAiActionContainer = Color.White,
+        )
+        scheme == "plum" && dark -> DarkExtendedColors.copy(
+            aiActionContainer = Color(0xFFD4B5F4),
+            onAiActionContainer = Color(0xFF2A1A3D),
+        )
+        scheme == "plum" -> LightExtendedColors.copy(
+            aiActionContainer = Color(0xFF68468B),
+            onAiActionContainer = Color.White,
+        )
         dark -> DarkExtendedColors
         else -> LightExtendedColors
     }

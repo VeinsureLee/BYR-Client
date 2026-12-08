@@ -58,7 +58,7 @@ class ForumFlowsTest {
         shell("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/attachment.txt")
         shell("find /sdcard/Download -maxdepth 1 -name fixture*.png -delete")
         loginFixture()
-        device.onNodeWithTag("tab-compose").performClick()
+        clickTab("compose")
         awaitTag("compose-title")
         clickInPage("compose-board")
         awaitTag("compose-section-0")
@@ -306,7 +306,7 @@ class ForumFlowsTest {
     fun timelineTopTenAndCollectionsLoad() {
         loginFixture()
         fixture("POST", "/__fixture/extra?count=8")
-        device.onNodeWithTag("tab-sections").performClick()
+        clickTab("sections")
         // The default module is the top ten, so its rows and the widget request
         // are visible without opening another entry.
         awaitTab("sections")
@@ -343,7 +343,7 @@ class ForumFlowsTest {
         // More rows than one page: the timeline must append the next page on
         // overscroll instead of offering a 上一页 / 下一页 pager.
         fixture("POST", "/__fixture/extra?count=40")
-        device.onNodeWithTag("tab-sections").performClick()
+        clickTab("sections")
         awaitTab("sections")
         device.onNodeWithTag("home-timeline").performClick()
         awaitRequests("GET /open/favorpost.json")
@@ -374,7 +374,7 @@ class ForumFlowsTest {
         loginFixture()
         // 42 rows = a full first page plus an appended second page.
         fixture("POST", "/__fixture/extra?count=40")
-        device.onNodeWithTag("tab-sections").performClick()
+        clickTab("sections")
         awaitTab("sections")
         device.onNodeWithTag("home-timeline").performClick()
         awaitRequests("GET /open/favorpost.json")
@@ -432,7 +432,7 @@ class ForumFlowsTest {
     @Test
     fun repliesToAndDeletesAMail() {
         loginFixture()
-        device.onNodeWithTag("tab-messages").performClick()
+        clickTab("messages")
         awaitTag("contact-author")
         device.onNodeWithText("收件箱").performClick()
         awaitTag("mail-inbox-1", 20_000)
@@ -453,7 +453,7 @@ class ForumFlowsTest {
     @Test
     fun reminderMarksReadAndOpensTheThread() {
         loginFixture()
-        device.onNodeWithTag("tab-messages").performClick()
+        clickTab("messages")
         awaitTag("contact-author")
         device.onNodeWithTag("messages-reply").performClick()
         awaitTag("refer-1", 20_000)
@@ -465,7 +465,7 @@ class ForumFlowsTest {
     @Test
     fun savedDraftRestoresWhenComposerReopens() {
         loginFixture()
-        device.onNodeWithTag("tab-compose").performClick()
+        clickTab("compose")
         awaitTag("compose-title")
         val title = "原生编辑器草稿验收"
         val body = "保留中文和 Unicode 选区 📨"
@@ -474,8 +474,7 @@ class ForumFlowsTest {
         clickInPage("compose-save-draft")
         awaitText("草稿已保存")
         device.onNodeWithTag("back").performClick()
-        awaitTag("tab-compose")
-        device.onNodeWithTag("tab-compose").performClick()
+        clickTab("compose")
         awaitTag("compose-title")
         device.onNodeWithTag("compose-title").assertTextContains(title)
         device.onNodeWithTag("compose-content").assertTextContains(body)
@@ -489,7 +488,7 @@ class ForumFlowsTest {
     @Test
     fun settingsKeepIpv6PreferenceAcrossNavigation() {
         loginFixture()
-        device.onNodeWithTag("tab-profile").performClick()
+        clickTab("profile")
         awaitTag("profile-settings")
         clickInPage("profile-settings")
         awaitTag("settings-ipv6")
@@ -509,7 +508,7 @@ class ForumFlowsTest {
     @Test
     fun publishesPostAndOpensTheNewThread() {
         loginFixture()
-        device.onNodeWithTag("tab-compose").performClick()
+        clickTab("compose")
         awaitTag("compose-board")
         clickInPage("compose-board")
         awaitTag("compose-section-0")
@@ -529,7 +528,7 @@ class ForumFlowsTest {
     @Test
     fun sendsMailAndReadsItFromTheConversation() {
         loginFixture()
-        device.onNodeWithTag("tab-messages").performClick()
+        clickTab("messages")
         awaitTag("contact-author")
         clickInPage("contact-author")
         awaitTextContains("测试站内信")
@@ -551,7 +550,7 @@ class ForumFlowsTest {
     @Test
     fun addsAndRemovesBlacklistEntry() {
         loginFixture()
-        device.onNodeWithTag("tab-profile").performClick()
+        clickTab("profile")
         awaitTag("profile-blacklist")
         clickInPage("profile-blacklist")
         awaitTag("blacklist-username")
@@ -571,7 +570,7 @@ class ForumFlowsTest {
     @Test
     fun searchEmptyResultAndUnconfiguredAiAreVisible() {
         loginFixture()
-        awaitText("AI 搜索尚未配置")
+        awaitText("AI 问答尚未配置")
         device.onNodeWithTag("search-mode-all").performClick()
         device.onNodeWithTag("search-query").performTextReplacement("不存在的主题")
         device.onNodeWithTag("search-submit").performClick()
@@ -752,7 +751,7 @@ class ForumFlowsTest {
     fun longMailExpandsAndCollapsesTheFullBody() {
         loginFixture()
         fixture("POST", "/__fixture/long-mail")
-        device.onNodeWithTag("tab-messages").performClick()
+        clickTab("messages")
         awaitTag("contact-author")
         device.onNodeWithText("收件箱").performClick()
         awaitTag("mail-inbox-1", 20_000)
@@ -790,7 +789,7 @@ class ForumFlowsTest {
     fun shortMailWithMediaShowsItsBodyWithoutAnExpandMenu() {
         loginFixture()
         fixture("POST", "/__fixture/short-mail-media")
-        device.onNodeWithTag("tab-messages").performClick()
+        clickTab("messages")
         awaitTag("contact-author")
         device.onNodeWithText("收件箱").performClick()
         awaitTag("mail-inbox-1", 20_000)
@@ -927,11 +926,10 @@ class ForumFlowsTest {
         loginFixture()
         openThread()
         clickInPage("thread-reply")
-        awaitTag("compose-title")
+        awaitTag("thread-reply-input")
         val reply = "楼层回复 ${System.nanoTime()}"
-        device.onNodeWithTag("compose-title").performTextReplacement("Re: 测试主题")
-        device.onNodeWithTag("compose-content").performTextReplacement(reply)
-        clickInPage("compose-publish")
+        device.onNodeWithTag("thread-reply-input").performTextReplacement(reply)
+        device.onNodeWithTag("thread-reply-send").performClick()
         awaitTag("thread-title", 20_000)
         awaitRequests("POST /open/article/Test/post.json")
         val floor = fixtureState().getJSONArray("article_ids").let { ids ->
@@ -979,7 +977,7 @@ class ForumFlowsTest {
     @Test
     fun accountSwitchKeepsDraftsIsolated() {
         loginFixture()
-        device.onNodeWithTag("tab-compose").performClick()
+        clickTab("compose")
         awaitTag("compose-title")
         val title = "账号隔离草稿 ${System.nanoTime()}"
         device.onNodeWithTag("compose-title").performTextReplacement(title)
@@ -989,13 +987,13 @@ class ForumFlowsTest {
 
         logout()
         login("fixture-two")
-        device.onNodeWithTag("tab-compose").performClick()
+        clickTab("compose")
         awaitTag("compose-title")
         assertEquals("", fieldText("compose-title"))
 
         logout()
         login("fixture")
-        device.onNodeWithTag("tab-compose").performClick()
+        clickTab("compose")
         awaitTag("compose-title")
         assertEquals(title, fieldText("compose-title"))
         device.onNodeWithTag("compose-title").performTextReplacement("")
@@ -1012,7 +1010,7 @@ class ForumFlowsTest {
         awaitText("已收藏")
         awaitRequests("POST /open/collection/add.json")
         ensureTabs()
-        device.onNodeWithTag("tab-profile").performClick()
+        clickTab("profile")
         awaitTag("profile-history")
         clickInPage("profile-history")
         awaitTag("history-101", 20_000)
@@ -1050,7 +1048,7 @@ class ForumFlowsTest {
     @Test
     fun themeAndFontPreferencesPersist() {
         loginFixture()
-        device.onNodeWithTag("tab-profile").performClick()
+        clickTab("profile")
         awaitTag("profile-settings")
         clickInPage("profile-settings")
         awaitTag("settings-theme-2")
@@ -1076,14 +1074,14 @@ class ForumFlowsTest {
         logout()
         login("fixture-two")
         ensureTabs()
-        device.onNodeWithTag("tab-profile").performClick()
+        clickTab("profile")
         awaitTag("profile-accounts")
         clickInPage("profile-accounts")
         awaitTag("account-switch-fixture", 20_000)
         clickInPage("account-switch-fixture")
-        awaitTag("tab-sections", 20_000)
+        awaitTag("search-screen", 20_000)
         ensureTabs()
-        device.onNodeWithTag("tab-profile").performClick()
+        clickTab("profile")
         awaitTag("profile-accounts")
         clickInPage("profile-accounts")
         awaitTag("accounts-add", 20_000)
@@ -1092,7 +1090,7 @@ class ForumFlowsTest {
 
     private fun openBoard() {
         loginFixture()
-        device.onNodeWithTag("tab-sections").performClick()
+        clickTab("sections")
         // The sections page is composed as the pager neighbour even while the
         // search page is showing, so wait for the bar to select it before
         // touching anything inside it.
@@ -1126,7 +1124,7 @@ class ForumFlowsTest {
 
     private fun logout() {
         ensureTabs()
-        device.onNodeWithTag("tab-profile").performClick()
+        clickTab("profile")
         awaitTag("profile-settings")
         clickInPage("profile-settings")
         awaitTag("settings-logout")
@@ -1141,7 +1139,7 @@ class ForumFlowsTest {
         device.onNodeWithTag("login-account").performTextReplacement(username)
         device.onNodeWithTag("login-password").performTextReplacement("fixture-password")
         device.onNodeWithTag("login-submit").performClick()
-        awaitTag("tab-compose", 20_000)
+        device.waitUntil(timeoutMillis = 20_000) { hasTag("search-screen") || hasTag("tab-compose") }
     }
 
     private fun ipv6State(): ToggleableState =
@@ -1154,10 +1152,32 @@ class ForumFlowsTest {
         device.onNodeWithTag(tag).fetchSemanticsNode().config.getOrElse(SemanticsProperties.Selected) { false }
 
     private fun ensureTabs() {
-        while (!hasTag("tab-profile") && hasTag("back")) {
+        while (!hasTag("root-pager") && hasTag("back")) {
             device.onNodeWithTag("back").performClick()
             device.waitForIdle()
         }
+    }
+
+    private fun summonSearchNavBar() {
+        if (hasTag("tab-sections")) return
+        if (hasTag("ai-composer-card")) {
+            device.onNodeWithTag("ai-composer-card").performTouchInput {
+                swipe(
+                    start = Offset(centerX, centerY),
+                    end = Offset(centerX, centerY - 64.dp.toPx()),
+                )
+            }
+        } else if (hasTag("search-nav-handle")) {
+            device.onNodeWithTag("search-nav-handle").performClick()
+        }
+        awaitTag("tab-sections", 10_000)
+    }
+
+    private fun clickTab(page: String) {
+        ensureTabs()
+        if (!hasTag("tab-$page")) summonSearchNavBar()
+        awaitTag("tab-$page", 12_000)
+        device.onNodeWithTag("tab-$page").performClick()
     }
 
     private fun clearImageCache() {
@@ -1176,6 +1196,122 @@ class ForumFlowsTest {
     private fun tagText(tag: String): String =
         device.onNodeWithTag(tag).fetchSemanticsNode()
             .config[SemanticsProperties.Text].joinToString("") { it.text }
+
+    @Test
+    fun aiSettingsSavesMaskedKeyAndFloorLeftSwipeQuotesIntoAiChat() {
+        loginFixture()
+        clickTab("profile")
+        awaitTag("profile-settings")
+        clickInPage("profile-settings")
+        awaitTag("settings-ai-config")
+        clickInPage("settings-ai-config")
+        awaitTag("ai-provider-kimi")
+        device.onNodeWithTag("ai-apikey-input").performTextReplacement("sk-fixture-kimi-9999")
+        clickInPage("ai-save-provider")
+        awaitTextContains("sk-f••••9999")
+
+        // Return and open a thread to test floor body left-swipe vs right-edge back.
+        openThread()
+        awaitTag("floor-101", 20_000)
+        device.onNodeWithTag("floor-101").performTouchInput {
+            swipe(
+                start = Offset(width * 0.65f, centerY),
+                end = Offset(width * 0.15f, centerY),
+            )
+        }
+        awaitTag("floor-ask-ai-101", 10_000)
+        device.onNodeWithTag("floor-ask-ai-101").performClick()
+        awaitTag("ai-chat-panel", 15_000)
+        awaitTag("ai-pending-quote", 15_000)
+        awaitTextContains("测试主题")
+
+        // Back from AI chat restores the thread; right-edge left-swipe still exits thread.
+        device.onNodeWithTag("back").performClick()
+        awaitTag("thread-screen", 15_000)
+        device.onNodeWithTag("thread-screen").performTouchInput {
+            swipe(
+                start = Offset(right - 16.dp.toPx(), centerY),
+                end = Offset(left + width * 0.4f, centerY),
+            )
+        }
+        awaitTag("board-screen", 20_000)
+    }
+
+    @Test
+    fun aiHistoryDrawerDeepSeekBarAndProfileAskAiWithLazyPosts() {
+        loginFixture()
+        // Bottom nav is hidden on Search by default; dragging up on the composer summons it.
+        check(!hasTag("tab-sections")) { "bottom nav should be auto-hidden on search tab" }
+        summonSearchNavBar()
+        awaitTag("tab-sections", 10_000)
+
+        // DeepSeek-style bottom composer controls and ChatGPT-style slide-out history drawer.
+        awaitTag("ai-provider-chip", 15_000)
+        awaitTag("ai-web-toggle", 15_000)
+        device.onNodeWithTag("ai-history-entry").performClick()
+        awaitTag("ai-history-drawer", 10_000)
+        awaitTag("ai-drawer-new", 10_000)
+        device.onNodeWithTag("ai-drawer-close").performClick()
+        device.waitUntil(timeoutMillis = 10_000) { !hasTag("ai-history-drawer") }
+
+        // Open another user's profile via user search.
+        device.onNodeWithTag("search-mode-user").performClick()
+        device.onNodeWithTag("search-query").performTextReplacement("author")
+        device.onNodeWithTag("search-submit").performClick()
+        awaitTag("profile-header-card", 20_000)
+
+        // Left-swiping the other user's header card reveals Ask AI and quotes their profile.
+        device.onNodeWithTag("profile-header-card").performTouchInput {
+            swipe(
+                start = Offset(width * 0.65f, centerY),
+                end = Offset(width * 0.15f, centerY),
+            )
+        }
+        awaitTag("profile-ask-ai-author", 10_000)
+        device.onNodeWithTag("profile-ask-ai-author").performClick()
+        awaitTag("ai-chat-panel", 15_000)
+        awaitTag("ai-pending-quote", 15_000)
+        awaitTextContains("引用用户：author")
+
+        // Returning to the profile, historical posts stay idle until clicked, scan sequentially until >=4 posts, and offer Refresh.
+        device.onNodeWithTag("back").performClick()
+        awaitTag("profile-screen", 15_000)
+        val beforeSearch = requestCount("GET /open/search/article.json")
+        device.onNodeWithTag("profile-screen").performScrollToNode(hasTestTag("profile-posts-load"))
+        assertEquals(beforeSearch, requestCount("GET /open/search/article.json"))
+        device.onNodeWithTag("profile-posts-load").performClick()
+        awaitTag("profile-posts-board-Other", 20_000)
+        awaitTag("profile-posts-board-Test", 20_000)
+        awaitTag("profile-posts-refresh", 10_000)
+    }
+
+    @Test
+    fun aiMemoryPreferencesAndTimelineTopRefreshWork() {
+        loginFixture()
+        // Switching to Sections -> Timeline exposes top-bar refresh directly.
+        summonSearchNavBar()
+        clickTab("sections")
+        awaitTag("home-timeline", 15_000)
+        device.onNodeWithTag("home-timeline").performClick()
+        awaitTag("sections-refresh", 15_000)
+        device.onNodeWithTag("sections-refresh").performClick()
+
+        // Navigate to Settings -> AI Memory & Preferences and save a preference + long-term memory.
+        clickTab("profile")
+        awaitTag("profile-settings", 15_000)
+        clickInPage("profile-settings")
+        awaitTag("settings-ai-memory", 15_000)
+        clickInPage("settings-ai-memory")
+        awaitTag("ai-pref-style-concise", 15_000)
+        device.onNodeWithTag("ai-pref-style-concise").performClick()
+        device.onNodeWithTag("ai-pref-boards").performTextReplacement("JobInfo, Test")
+        clickInPage("ai-memory-save-prefs")
+        awaitTextContains("已保存 AI 偏好设置")
+
+        device.onNodeWithTag("ai-memory-input").performTextReplacement("关注校招与分布式系统")
+        clickInPage("ai-memory-add")
+        awaitTextContains("关注校招与分布式系统")
+    }
 
     /**
      * Every audio play/pause control on screen, in tree order. The idle bar and
@@ -1229,9 +1365,11 @@ class ForumFlowsTest {
     private fun loginFixture() {
         val target = InstrumentationRegistry.getInstrumentation().targetContext.packageName
         assumeTrue("Fixture tests require the isolated E2E package", target.endsWith(".e2e"))
-        device.waitUntil(timeoutMillis = 18_000) { hasTag("login-account") || hasTag("tab-compose") }
+        device.waitUntil(timeoutMillis = 18_000) {
+            hasTag("login-account") || hasTag("search-screen") || hasTag("tab-compose")
+        }
         if (hasTag("login-account")) login("fixture")
-        awaitTag("tab-compose", 18_000)
+        device.waitUntil(timeoutMillis = 18_000) { hasTag("search-screen") || hasTag("tab-compose") }
     }
 
     private fun clickInPage(tag: String) {
@@ -1256,8 +1394,8 @@ class ForumFlowsTest {
     private fun awaitTab(page: String, timeout: Long = 12_000) {
         val index = listOf("search", "sections", "messages", "profile").indexOf(page)
         device.waitUntil(timeoutMillis = timeout) {
-            tabSelected(page) && runCatching { kotlin.math.abs(pagerOffset() - index) <= 0.01f }
-                .getOrDefault(false)
+            val settled = runCatching { kotlin.math.abs(pagerOffset() - index) <= 0.01f }.getOrDefault(false)
+            if (page == "search") settled && hasTag("search-screen") else settled && tabSelected(page)
         }
     }
 

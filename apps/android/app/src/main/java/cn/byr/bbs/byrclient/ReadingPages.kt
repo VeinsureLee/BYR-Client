@@ -1,9 +1,30 @@
 package cn.byr.bbs.byrclient
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -11,16 +32,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -260,35 +285,73 @@ internal fun readingPages(
 }
 
 /**
- * Requests one more page when the user keeps pulling down past the end of the
+ * Tracks overscroll pull progress at the bottom of a scrollable list so the
+ * footer can render crisp animated feedback instead of feeling unresponsive.
+ */
+internal class BottomPullState {
+    var pullFraction by mutableFloatStateOf(0f)
+    var pulling by mutableStateOf(false)
+    var triggered by mutableStateOf(false)
+}
+
+@Composable
+internal fun rememberBottomPullState(): BottomPullState = remember { BottomPullState() }
+
+private val BottomReleaseEasing = CubicBezierEasing(0.2f, 0.9f, 0.2f, 1f)
+
+/**
+ * Requests one more page when the user keeps pulling up past the end of the
  * list. A short list whose content does not fill the viewport also qualifies.
- * The gesture never consumes scroll, and at most one request fires per gesture;
- * [NestedScrollConnection.onPostFling] resets that guard.
+ * When [pullState] is supplied, overscroll distance smoothly drives footer
+ * animations even when no more pages remain, and springs back on release.
  */
 @Composable
 internal fun Modifier.loadReadingPageAtEnd(
     list: LazyListState,
     enabled: Boolean,
     onMore: () -> Unit,
+    pullState: BottomPullState? = null,
 ): Modifier {
     val currentEnabled = rememberUpdatedState(enabled)
     val currentOnMore = rememberUpdatedState(onMore)
-    val threshold = with(LocalDensity.current) { 16.dp.toPx() }
-    val connection = remember(threshold, list) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val threshold = with(density) { 24.dp.toPx() }
+    val visualRange = with(density) { 64.dp.toPx() }
+    val connection = remember(threshold, visualRange, list, pullState, scope) {
         object : NestedScrollConnection {
             private var armed = false
             private var pulled = 0f
+            private var resetJob: Job? = null
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
-                if (!currentEnabled.value || list.canScrollForward || available.y >= 0f) {
-                    pulled = 0f
+                if (list.canScrollForward) {
+                    if (pulled > 0f) {
+                        pulled = 0f
+                        pullState?.pullFraction = 0f
+                        pullState?.pulling = false
+                        pullState?.triggered = false
+                    }
                     return Offset.Zero
                 }
-                pulled += -available.y
-                if (!armed && pulled >= threshold) {
-                    armed = true
-                    currentOnMore.value()
+                if (available.y < 0f) {
+                    resetJob?.cancel()
+                    pulled = (pulled + -available.y).coerceAtMost(visualRange * 1.4f)
+                    pullState?.pulling = true
+                    pullState?.pullFraction = (pulled / visualRange).coerceIn(0f, 1.25f)
+                    if (currentEnabled.value && !armed && pulled >= threshold) {
+                        armed = true
+                        pullState?.triggered = true
+                        currentOnMore.value()
+                    }
+                } else if (available.y > 0f && pulled > 0f) {
+                    pulled = (pulled - available.y).coerceAtLeast(0f)
+                    pullState?.pullFraction = (pulled / visualRange).coerceIn(0f, 1.25f)
+                    if (pulled <= 0.5f) {
+                        pullState?.pulling = false
+                        pullState?.triggered = false
+                    }
                 }
                 return Offset.Zero
             }
@@ -296,9 +359,147 @@ internal fun Modifier.loadReadingPageAtEnd(
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 armed = false
                 pulled = 0f
+                val state = pullState
+                if (state != null) {
+                    state.pulling = false
+                    state.triggered = false
+                    val from = state.pullFraction
+                    if (from > 0.005f) {
+                        resetJob?.cancel()
+                        resetJob = scope.launch {
+                            animate(from, 0f, animationSpec = tween(200, easing = BottomReleaseEasing)) { value, _ ->
+                                state.pullFraction = value
+                            }
+                        }
+                    } else {
+                        state.pullFraction = 0f
+                    }
+                }
                 return Velocity.Zero
             }
         }
     }
     return nestedScroll(connection)
+}
+
+/**
+ * Animated bottom-of-list footer shared across boards, timelines, threads and
+ * profile post histories. Shows live pull-up progress while overscrolling, a
+ * crisp loading pill while fetching, retry feedback on error, or a clean end marker.
+ */
+@Composable
+internal fun ReadingBottomLoadFooter(
+    pullState: BottomPullState,
+    loading: Boolean,
+    hasMore: Boolean,
+    error: String = "",
+    onRetry: (() -> Unit)? = null,
+    onLoadMore: (() -> Unit)? = null,
+    loadingTag: String = "",
+    errorTag: String = "append-retry",
+    loadingText: String = "正在加载更多…",
+    pullHint: String = "继续上拉加载更多",
+    triggeredHint: String = "正在触发加载…",
+    endText: String = "已经到底啦",
+    showEndLabel: Boolean = true,
+) {
+    if (error.isNotEmpty()) {
+        ReadingFailure(error, errorTag, onRetry)
+        return
+    }
+    val pull = pullState.pullFraction.coerceIn(0f, 1.25f)
+    val extraPad = (pull * 18f).dp
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = tween(180, easing = BottomReleaseEasing))
+            .padding(top = 10.dp + extraPad * 0.35f, bottom = 18.dp + extraPad * 0.65f, start = 16.dp, end = 16.dp)
+            .let { base -> if (loading && loadingTag.isNotBlank()) base.testTag(loadingTag) else base },
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            loading -> {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Text(loadingText, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+            pull > 0.03f -> {
+                val progress = pull.coerceIn(0f, 1f)
+                val scale = 0.92f + 0.14f * progress
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (hasMore) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (hasMore) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    },
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (hasMore) {
+                            CircularProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = progress * 180f },
+                                strokeWidth = 2.dp,
+                            )
+                            Text(
+                                if (pullState.triggered) triggeredHint else pullHint,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        } else {
+                            Text(endText, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+            hasMore -> {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .let { m -> if (onLoadMore != null) m.clickable(onClick = onLoadMore) else m }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        Icons.Default.KeyboardArrowUp,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        "上拉加载更多",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            showEndLabel -> {
+                Text(
+                    "— $endText —",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
 }

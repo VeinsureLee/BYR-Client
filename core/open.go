@@ -11,10 +11,15 @@ import (
 )
 
 type Options struct {
-	BaseURL     string
-	HTTPClient  *http.Client
-	State       local.Backend
-	Credentials application.CredentialStore
+	BaseURL      string
+	HTTPClient   *http.Client
+	State        local.Backend
+	Credentials  application.CredentialStore
+	AISecrets    application.AISecretStore
+	AIHistory    application.AIHistoryStore
+	AIMemory     application.AIMemoryStore
+	AIHTTPClient *http.Client
+	AIAllowLocal bool
 }
 
 // Open assembles the shared use cases, local adapter, and private protocol
@@ -30,5 +35,14 @@ func Open(ctx context.Context, options Options) (*application.App, error) {
 			Token: func(ctx context.Context) (string, error) { return token(ctx) }, IPv6: ipv6,
 		})
 	}
-	return application.New(application.Options{Local: store, Credentials: options.Credentials, ForumFactory: factory})
+	return application.New(application.Options{
+		Local:        store,
+		Credentials:  options.Credentials,
+		ForumFactory: factory,
+		AISecrets:    options.AISecrets,
+		AIHistory:    options.AIHistory,
+		AIMemory:     options.AIMemory,
+		AIHTTPClient: options.AIHTTPClient,
+		AIAllowLocal: options.AIAllowLocal,
+	})
 }

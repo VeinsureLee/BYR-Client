@@ -18,11 +18,65 @@ type Backend interface {
 	Load(context.Context) ([]byte, error)
 	Save(context.Context, []byte) error
 }
+type AIProviderConfig struct {
+	Model   string `json:"model,omitempty"`
+	BaseURL string `json:"baseUrl,omitempty"`
+}
+
+// AIConfig stores non-secret AI preferences. API keys never belong here and
+// are persisted exclusively through platform credential storage.
+type AIConfig struct {
+	ActiveProvider string                      `json:"activeProvider,omitempty"`
+	WebSearch      *bool                       `json:"webSearch,omitempty"`
+	SearchEngine   string                      `json:"searchEngine,omitempty"`
+	Providers      map[string]AIProviderConfig `json:"providers,omitempty"`
+}
+
+func (c AIConfig) Normalized() AIConfig {
+	switch strings.ToLower(strings.TrimSpace(c.ActiveProvider)) {
+	case "kimi", "glm", "deepseek":
+		c.ActiveProvider = strings.ToLower(strings.TrimSpace(c.ActiveProvider))
+	default:
+		c.ActiveProvider = ""
+	}
+	switch strings.ToLower(strings.TrimSpace(c.SearchEngine)) {
+	case "bocha", "tavily":
+		c.SearchEngine = strings.ToLower(strings.TrimSpace(c.SearchEngine))
+	default:
+		c.SearchEngine = "auto"
+	}
+	if len(c.Providers) > 0 {
+		clean := make(map[string]AIProviderConfig, len(c.Providers))
+		for k, v := range c.Providers {
+			id := strings.ToLower(strings.TrimSpace(k))
+			if id != "kimi" && id != "glm" && id != "deepseek" {
+				continue
+			}
+			v.Model = strings.TrimSpace(v.Model)
+			v.BaseURL = strings.TrimRight(strings.TrimSpace(v.BaseURL), "/")
+			if v.Model != "" || v.BaseURL != "" {
+				clean[id] = v
+			}
+		}
+		if len(clean) > 0 {
+			c.Providers = clean
+		} else {
+			c.Providers = nil
+		}
+	}
+	if c.WebSearch != nil {
+		v := *c.WebSearch
+		c.WebSearch = &v
+	}
+	return c
+}
+
 type Preferences struct {
-	Theme       int     `json:"theme"`
-	ColorScheme string  `json:"colorScheme,omitempty"`
-	FontScale   float32 `json:"fontScale"`
-	IPv6        bool    `json:"ipv6"`
+	Theme       int      `json:"theme"`
+	ColorScheme string   `json:"colorScheme,omitempty"`
+	FontScale   float32  `json:"fontScale"`
+	IPv6        bool     `json:"ipv6"`
+	AI          AIConfig `json:"ai,omitempty"`
 }
 
 func (p Preferences) Normalized() Preferences {
@@ -39,6 +93,7 @@ func (p Preferences) Normalized() Preferences {
 	if p.FontScale > 1.4 {
 		p.FontScale = 1.4
 	}
+	p.AI = p.AI.Normalized()
 	return p
 }
 
@@ -49,6 +104,7 @@ type PreferencePatch struct {
 	ColorScheme *string
 	FontScale   *float32
 	IPv6        *bool
+	AI          *AIConfig
 }
 
 type Draft struct {
@@ -134,6 +190,9 @@ func (s *Store) UpdatePreferences(ctx context.Context, patch PreferencePatch) er
 		}
 		if patch.IPv6 != nil {
 			p.IPv6 = *patch.IPv6
+		}
+		if patch.AI != nil {
+			p.AI = patch.AI.Normalized()
 		}
 		d.Preferences = p.Normalized()
 	})

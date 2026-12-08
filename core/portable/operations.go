@@ -47,9 +47,29 @@ type arguments struct {
 	local.PreferencePatch
 	Body        string
 	Text        string
-	Attachments []forum.Attachment
-	Kind        any
-	Dark        bool
+	Attachments    []forum.Attachment
+	Kind           any
+	Dark           bool
+	Provider       string
+	APIKey         string
+	ClearKey       bool
+	Model          string
+	BaseURL        string
+	SetActive      bool
+	Enabled        *bool
+	Engine         string
+	ConversationID string
+	Question         string
+	WebSearch        *bool
+	Quote            *application.AIQuote
+	Cursor           int
+	BoardPage        int
+	MinPosts         int
+	MaxBoardsPerStep int
+	Refresh          bool
+	Category         string
+	MemoryID         string
+	AIPreferences    application.AIUserPreferences
 }
 
 func (b *Bridge) dispatch(ctx context.Context, operation string, p arguments, session application.SessionInfo) (any, error) {
@@ -211,6 +231,56 @@ func (b *Bridge) dispatch(ctx context.Context, operation string, p arguments, se
 			return content.PlainParts(parts), nil
 		}
 		return parts, nil
+	case "AISettings":
+		return app.AISettings(ctx)
+	case "SaveAIProvider":
+		return app.SaveAIProvider(ctx, application.SaveAIProviderRequest{
+			Provider:  p.Provider,
+			APIKey:    p.APIKey,
+			ClearKey:  p.ClearKey,
+			Model:     p.Model,
+			BaseURL:   p.BaseURL,
+			SetActive: p.SetActive,
+		})
+	case "SaveAISearchConfig":
+		return app.SaveAISearchConfig(ctx, application.SaveAISearchConfigRequest{
+			Enabled:  p.Enabled,
+			Engine:   p.Engine,
+			APIKey:   p.APIKey,
+			ClearKey: p.ClearKey,
+		})
+	case "ListAIModels":
+		return app.ListAIModels(ctx, p.Provider, p.APIKey, p.BaseURL)
+	case "TestAIConnection":
+		return app.TestAIConnection(ctx, p.Provider, p.APIKey, p.BaseURL, p.Model)
+	case "ListAIConversations":
+		return app.ListAIConversations(ctx, p.Keyword)
+	case "LoadAIConversation":
+		return app.LoadAIConversation(ctx, p.ConversationID)
+	case "DeleteAIConversation":
+		return nil, app.DeleteAIConversation(ctx, p.ConversationID)
+	case "ClearAIConversations":
+		return nil, app.ClearAIConversations(ctx, p.Generation)
+	case "AIMemory":
+		return app.AIMemory(ctx)
+	case "SaveAIPreferences":
+		return app.SaveAIPreferences(ctx, p.AIPreferences)
+	case "AddAIMemory":
+		return app.AddAIMemory(ctx, p.Category, p.Content, "manual")
+	case "DeleteAIMemory":
+		return app.DeleteAIMemory(ctx, p.MemoryID)
+	case "ClearAIMemory":
+		return app.ClearAIMemory(ctx, p.Generation)
+	case "SearchUserPostsStep":
+		return app.SearchUserPostsStep(ctx, application.UserPostsStepRequest{
+			Author:           p.Author,
+			Cursor:           p.Cursor,
+			BoardPage:        p.BoardPage,
+			MinPosts:         p.MinPosts,
+			MaxBoardsPerStep: p.MaxBoardsPerStep,
+			PageSize:         p.Size,
+			Refresh:          p.Refresh,
+		})
 	default:
 		return nil, errInvalidRequest
 	}

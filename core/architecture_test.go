@@ -43,7 +43,10 @@ func TestForumValuesDoNotImportProtocolTransport(t *testing.T) {
 
 func TestPrivateProtocolAdapterIsImportedOnlyInsideCore(t *testing.T) {
 	root := ".."
-	adapter := "github.com/VeinsureLee/BYR-Client/core/internal/byrhttp"
+	adapters := []string{
+		"github.com/VeinsureLee/BYR-Client/core/internal/byrhttp",
+		"github.com/VeinsureLee/BYR-Client/core/internal/aihttp",
+	}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -57,7 +60,14 @@ func TestPrivateProtocolAdapterIsImportedOnlyInsideCore(t *testing.T) {
 		}
 		for _, spec := range file.Imports {
 			name, _ := strconv.Unquote(spec.Path.Value)
-			if name != adapter {
+			matched := false
+			for _, adapter := range adapters {
+				if name == adapter {
+					matched = true
+					break
+				}
+			}
+			if !matched {
 				continue
 			}
 			relative, err := filepath.Rel(root, path)

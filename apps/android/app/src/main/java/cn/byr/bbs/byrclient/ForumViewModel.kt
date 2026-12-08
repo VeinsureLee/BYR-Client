@@ -19,6 +19,7 @@ import org.json.JSONObject
 import portable.Bridge
 import portable.CredentialStorage
 import portable.Portable
+import portable.StreamListener
 import java.io.File
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -33,8 +34,59 @@ import kotlin.coroutines.resumeWithException
 
 internal class ForumException(val code: String, message: String) : Exception(message)
 
+internal data class FloorQuotePayload(
+    val kind: String = "floor", // "floor" | "user"
+    val userId: String = "",
+    val board: String = "",
+    val boardTitle: String = "",
+    val threadId: String = "",
+    val threadTitle: String = "",
+    val floorId: String = "",
+    val position: Int = 0,
+    val author: String = "",
+    val postTime: String = "",
+    val content: String = "",
+    val threadUrl: String = "",
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("kind", kind)
+        .put("userId", userId)
+        .put("board", board)
+        .put("boardTitle", boardTitle)
+        .put("threadId", threadId)
+        .put("threadTitle", threadTitle)
+        .put("floorId", floorId)
+        .put("position", position)
+        .put("author", author)
+        .put("postTime", postTime)
+        .put("content", content)
+        .put("threadUrl", threadUrl)
+}
+
+internal data class ProfileBoardBatch(
+    val key: String,
+    val board: String,
+    val boardTitle: String,
+    val page: Int,
+    val totalPages: Int,
+    val articles: List<JSONObject>,
+)
+
+internal data class ProfilePostsSnapshot(
+    val started: Boolean = false,
+    val cursor: Int = 0,
+    val boardPage: Int = 1,
+    val hasMore: Boolean = true,
+    val scanned: Int = 0,
+    val totalBoards: Int = 0,
+    val checkingBoard: String = "",
+    val updatedAt: Long = 0L,
+    val batches: List<ProfileBoardBatch> = emptyList(),
+)
+
 internal class ForumViewModel(application: Application) : AndroidViewModel(application) {
     private val workers = Executors.newFixedThreadPool(6)
+    private val aiWorkers = Executors.newCachedThreadPool()
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val stateDir = File(application.filesDir, "BYR-Client").apply { mkdirs() }
     private val mediaDir = File(stateDir, "media").apply { mkdirs() }
@@ -48,10 +100,47 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
     val sessionEpoch = _sessionEpoch.asStateFlow()
     private val _preferences = MutableStateFlow(JSONObject())
     val preferences = _preferences.asStateFlow()
+    private val _aiSettings = MutableStateFlow(JSONObject())
+    val aiSettings = _aiSettings.asStateFlow()
 
     // Cache survives recomposition but is scoped by session generation and
     // cleared whenever the account changes.
     internal val readingCache = ReadingCache()
+    private val stagedQuotes = LinkedHashMap<String, FloorQuotePayload>()
+    private val profilePostsCache = LinkedHashMap<String, ProfilePostsSnapshot>()
+
+    fun getProfilePostsSnapshot(epoch: Int, key: String): ProfilePostsSnapshot? =
+        synchronized(profilePostsCache) { profilePostsCache["$epoch:$key"] }
+
+    fun putProfilePostsSnapshot(epoch: Int, key: String, snapshot: ProfilePostsSnapshot) {
+        synchronized(profilePostsCache) {
+            profilePostsCache["$epoch:$key"] = snapshot
+            while (profilePostsCache.size > 16) {
+                val first = profilePostsCache.keys.iterator().next()
+                profilePostsCache.remove(first)
+            }
+        }
+    }
+
+    fun clearProfilePostsSnapshot(epoch: Int, key: String) {
+        synchronized(profilePostsCache) {
+            profilePostsCache.remove("$epoch:$key")
+        }
+    }
+
+    fun stageFloorQuote(quote: FloorQuotePayload): String {
+        val id = UUID.randomUUID().toString().substring(0, 8)
+        synchronized(stagedQuotes) {
+            stagedQuotes[id] = quote
+            while (stagedQuotes.size > 16) {
+                val first = stagedQuotes.keys.iterator().next()
+                stagedQuotes.remove(first)
+            }
+        }
+        return id
+    }
+
+    fun peekFloorQuote(id: String): FloorQuotePayload? = synchronized(stagedQuotes) { stagedQuotes[id] }
 
     data class Connection(val ready: Boolean = false, val error: String = "")
 
@@ -66,12 +155,18 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
             try {
                 if (bridge == null) {
                     bridge = withContext(Dispatchers.IO) {
-                        Portable.open(BuildConfig.FORUM_BASE_URL, stateDir.absolutePath, CredentialVault(getApplication(), stateDir))
+                        Portable.openWithAI(
+                            BuildConfig.FORUM_BASE_URL,
+                            stateDir.absolutePath,
+                            CredentialVault(getApplication(), "forum-session.aes", "byr-forum-session", File(stateDir, "session.json")),
+                            CredentialVault(getApplication(), "ai-secrets.aes", "byr-ai-secrets", null),
+                        )
                     }
                 }
                 call("Restore")
                 refreshSession()
                 refreshPreferences()
+                refreshAISettings()
                 _connection.value = Connection(ready = true)
             } catch (error: CancellationException) {
                 throw error
@@ -85,7 +180,11 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
     suspend fun refreshSession() {
         val session = call("SessionInfo").getJSONObject("data")
         val generation = session.optInt("Generation")
-        if (generation != _sessionEpoch.value) readingCache.clear()
+        if (generation != _sessionEpoch.value) {
+            readingCache.clear()
+            synchronized(stagedQuotes) { stagedQuotes.clear() }
+            synchronized(profilePostsCache) { profilePostsCache.clear() }
+        }
         _sessionEpoch.value = generation
         _username.value = if (session.optBoolean("Authenticated")) session.optString("Username") else ""
     }
@@ -94,9 +193,58 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
         _preferences.value = call("Preferences").getJSONObject("data")
     }
 
+    suspend fun refreshAISettings() {
+        try {
+            _aiSettings.value = call("AISettings").optJSONObject("data") ?: JSONObject()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Keep previous snapshot if settings temporarily fail to load.
+        }
+    }
+
     suspend fun call(operation: String, payload: JSONObject = JSONObject()): JSONObject {
         val input = payload.toString()
         return request(operation) { client, id -> client.call(id, operation, input) }
+    }
+
+    suspend fun streamCall(
+        operation: String,
+        payload: JSONObject,
+        onEvent: (JSONObject) -> Unit,
+    ): JSONObject = suspendCancellableCoroutine { continuation ->
+        val client = bridge
+        if (client == null) {
+            continuation.resumeWithException(ForumException("initializing", "论坛正在启动"))
+            return@suspendCancellableCoroutine
+        }
+        val id = UUID.randomUUID().toString()
+        if (!client.reserve(id)) {
+            continuation.resumeWithException(ForumException("closed", "论坛已关闭"))
+            return@suspendCancellableCoroutine
+        }
+        val input = payload.toString()
+        val listener = StreamListener { raw ->
+            val event = runCatching { JSONObject(raw) }.getOrNull() ?: return@StreamListener
+            mainHandler.post { onEvent(event) }
+        }
+        aiWorkers.submit {
+            val start = android.os.SystemClock.elapsedRealtime()
+            try {
+                val result = JSONObject(client.streamCall(id, operation, input, listener))
+                val error = result.optJSONObject("error")
+                if (error != null) throw ForumException(error.optString("code"), error.optString("message", "请求失败"))
+                logRequest(id, operation, "ok", start)
+                mainHandler.post { if (continuation.isActive) continuation.resume(result) }
+            } catch (error: Exception) {
+                val failure = (error as? ForumException) ?: ForumException("bridge", "无法完成 AI 请求，请重试")
+                logRequest(id, operation, failure.code, start)
+                mainHandler.post { if (continuation.isActive) continuation.resumeWithException(failure) }
+            }
+        }
+        continuation.invokeOnCancellation {
+            client.cancel(id)
+        }
     }
 
     suspend fun asset(url: String): File {
@@ -188,18 +336,23 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
     override fun onCleared() {
         bridge?.close()
         workers.shutdown()
+        aiWorkers.shutdown()
     }
 }
 
 /** Android owns the encryption key and ciphertext. Go owns the credential document. */
-private class CredentialVault(context: Application, stateDir: File) : CredentialStorage {
-    private val document = AtomicFile(File(context.noBackupFilesDir, "forum-session.aes"))
-    private val legacy = File(stateDir, "session.json")
+private class CredentialVault(
+    context: Application,
+    fileName: String,
+    private val keyAlias: String,
+    private val legacy: File? = null,
+) : CredentialStorage {
+    private val document = AtomicFile(File(context.noBackupFilesDir, fileName))
 
     @Synchronized
     override fun load(): ByteArray {
         if (!document.baseFile.exists()) {
-            val legacyBytes = legacy.takeIf(File::isFile)?.readBytes() ?: return byteArrayOf()
+            val legacyBytes = legacy?.takeIf(File::isFile)?.readBytes() ?: return byteArrayOf()
             // Move a pre-Compose credential document under Keystore on first
             // open. save() verifies the ciphertext can be read back before it
             // removes the plaintext file; failure still allows this session.
@@ -233,7 +386,7 @@ private class CredentialVault(context: Application, stateDir: File) : Credential
         if (!decrypt(document.readFully()).contentEquals(value)) {
             throw IllegalStateException("credential write verification failed")
         }
-        if (legacy.isFile) legacy.delete()
+        if (legacy?.isFile == true) legacy.delete()
     }
 
     private fun decrypt(content: ByteArray): ByteArray {
@@ -245,14 +398,14 @@ private class CredentialVault(context: Application, stateDir: File) : Credential
 
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    private fun existingKey() = store().getKey(KeyName, null) as SecretKey
+    private fun existingKey() = store().getKey(keyAlias, null) as SecretKey
 
     private fun encryptionKey(): SecretKey {
         val storage = store()
-        if (storage.containsAlias(KeyName)) return storage.getKey(KeyName, null) as SecretKey
+        if (storage.containsAlias(keyAlias)) return storage.getKey(keyAlias, null) as SecretKey
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
             init(
-                KeyGenParameterSpec.Builder(KeyName, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                     .build()
@@ -264,6 +417,5 @@ private class CredentialVault(context: Application, stateDir: File) : Credential
     private companion object {
         const val IvBytes = 12
         const val CipherName = "AES/GCM/NoPadding"
-        const val KeyName = "byr-forum-session"
     }
 }
