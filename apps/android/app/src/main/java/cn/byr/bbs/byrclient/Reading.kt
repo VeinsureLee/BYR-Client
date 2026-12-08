@@ -1358,60 +1358,96 @@ private fun ReadingBoard(
 }
 
 /**
- * Row used by the 今日十大 module: a 1–2 line title plus one metadata line,
- * 12–16dp horizontal padding, ~8dp vertical padding and a 48dp minimum touch
- * target. The reply count is a light trailing label instead of being mixed
- * into the metadata sentence.
+ * Row shared by the 今日十大 / 时间线 feeds: avatar, title with the Chinese
+ * board name beneath, and a right-aligned column holding the reply badge,
+ * author and post time. Trailing "(N)" counts the widget appends to titles are
+ * removed by the shared core, with a guard here for older cached responses.
  */
 @Composable
-private fun ReadingTopRow(article: JSONObject, fallbackBoard: String, open: (Route) -> Unit) {
+private fun ReadingFeedRow(
+    article: JSONObject,
+    fallbackBoard: String,
+    model: ForumViewModel,
+    tag: String,
+    open: (Route) -> Unit,
+    onClick: ((Route) -> Unit)? = null,
+) {
     val route = readingThreadRoute(article, fallbackBoard) ?: return
-    val board = article.readingText("board_name").ifEmpty { article.readingText("bname") }.ifEmpty { route.board }
-    val meta = listOf(
-        board,
-        readingUser(article.readingObject("user")),
-        readingDate(article.readingText("post_time").ifEmpty { article.readingText("postTime") }),
-    ).filter(String::isNotBlank).joinToString(" · ")
-    val replies = article.optInt("reply_count", article.optInt("num"))
+    val board = article.readingText("board_description")
+        .ifEmpty { article.readingText("board_name") }
+        .ifEmpty { article.readingText("bname") }
+        .ifEmpty { route.board }
+    val title = route.label.replace(Regex("\\s*[（(]\\d+[）)]\\s*$"), "").ifBlank { "未命名主题" }
+    val user = article.readingObject("user")
+    val userId = user.readingText("id")
+    val author = readingUser(user)
+    val time = readingDate(article.readingText("post_time").ifEmpty { article.readingText("postTime") })
+    val replies = maxOf(
+        article.optInt("reply_count"),
+        article.optInt("num"),
+        (article.optInt("id_count") - 1).coerceAtLeast(0),
+    )
     Row(
-        Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp)
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 64.dp)
             .background(MaterialTheme.colorScheme.surface)
-            .testTag("top-article-${readingArticleIdentity(article, fallbackBoard).replace('\u0000', '-')}")
-            .clickable { open(route) }
+            .testTag(tag)
+            .clickable { (onClick ?: open)(route) }
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        ReadingAvatar(
+            user, model, size = 38.dp,
+            open = if (userId.isNotBlank() && !userId.startsWith("IWhisper")) {
+                { open(Route("profile", author, id = userId)) }
+            } else null,
+        )
         Column(Modifier.weight(1f)) {
             Text(
-                route.label.ifBlank { "未命名主题" },
+                title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Medium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (meta.isNotBlank()) {
+            Text(
+                board,
+                Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Column(Modifier.widthIn(max = 112.dp), horizontalAlignment = Alignment.End) {
+            Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
                 Text(
-                    meta,
-                    Modifier.padding(top = 4.dp),
-                    style = MaterialTheme.typography.bodySmall,
+                    "$replies 回复",
+                    Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            Text(
+                author,
+                Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+            )
+            if (time.isNotBlank()) {
+                Text(
+                    time,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
                 )
             }
-        }
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.padding(start = 12.dp),
-        ) {
-            Text(
-                "$replies 回复",
-                Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
         }
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -1582,9 +1618,15 @@ private fun ReadingArticleFeed(
                 if (ordered.isEmpty() && !pages.loading) item { ReadingEmpty("暂无主题") }
                 itemsIndexed(ordered, key = { index, _ -> keys[index] }) { index, article ->
                     if (route.page == "top") {
-                        ReadingTopRow(article, "", open)
+                        ReadingFeedRow(
+                            article, "", model,
+                            "top-article-${readingArticleIdentity(article, "").replace('\u0000', '-')}", open,
+                        )
                     } else {
-                        ReadingArticleRow(article) { thread ->
+                        ReadingFeedRow(
+                            article, "", model,
+                            "article-${readingThreadRoute(article, "")?.id.orEmpty()}", open,
+                        ) { thread ->
                             if (route.page != "collections") open(thread)
                             else scope.launch {
                                 collectionError = ""

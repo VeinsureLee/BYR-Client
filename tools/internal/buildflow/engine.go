@@ -240,6 +240,12 @@ func (e Engine) BuildDesktop(ctx context.Context, value string, installer bool) 
 		return "", err
 	}
 	destination := filepath.Join(desktop, target.Directory())
+	// The portable fallback data directory lives inside the bundle. Carry it
+	// over, or every update would drop saved preferences and re-seed them from
+	// a stale %APPDATA% copy (the app then reopened in an old colour scheme).
+	if err := carryUserData(filepath.Join(destination, "app", "data"), filepath.Join(app, "data")); err != nil {
+		return "", err
+	}
 	return publishDesktop(desktop, prepared, destination)
 }
 
