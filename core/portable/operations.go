@@ -59,9 +59,12 @@ type arguments struct {
 	Enabled        *bool
 	Engine         string
 	ConversationID string
-	Question       string
-	WebSearch      *bool
-	Quote          *application.AIQuote
+	Question         string
+	WebSearch        *bool
+	Quote            *application.AIQuote
+	Cursor           int
+	BoardPage        int
+	MaxBoardsPerStep int
 }
 
 func (b *Bridge) dispatch(ctx context.Context, operation string, p arguments, session application.SessionInfo) (any, error) {
@@ -253,6 +256,14 @@ func (b *Bridge) dispatch(ctx context.Context, operation string, p arguments, se
 		return nil, app.DeleteAIConversation(ctx, p.ConversationID)
 	case "ClearAIConversations":
 		return nil, app.ClearAIConversations(ctx, p.Generation)
+	case "SearchUserPostsStep":
+		return app.SearchUserPostsStep(ctx, application.UserPostsStepRequest{
+			Author:           p.Author,
+			Cursor:           p.Cursor,
+			BoardPage:        p.BoardPage,
+			MaxBoardsPerStep: p.MaxBoardsPerStep,
+			PageSize:         p.Size,
+		})
 	default:
 		return nil, errInvalidRequest
 	}

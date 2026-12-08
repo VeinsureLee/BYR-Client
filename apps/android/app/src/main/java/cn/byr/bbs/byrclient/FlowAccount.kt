@@ -10,11 +10,17 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +36,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,8 +52,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +68,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.json.JSONObject
+
+private fun profileDetailFields(user: JSONObject): List<Pair<String, String>> = buildList {
+    add("在线状态" to if (user.optBoolean("is_online")) "在线" else "离线")
+    add("注册状态" to if (user.optBoolean("is_register")) "已注册" else "未注册")
+    add("是否已关注" to if (user.optBoolean("is_follow")) "是" else "否")
+    add("是否为粉丝" to if (user.optBoolean("is_fan")) "是" else "否")
+    if (!user.optBoolean("is_hide")) {
+        add("上次登录时间" to flowTime(user.optLong("last_login_time")))
+        add("最后登录 IP" to user.flowText("last_login_ip"))
+    }
+    listOf(
+        "等级" to "level", "发帖数" to "post_count", "积分" to "score", "生命力" to "life",
+        "性别" to "gender", "星座" to "astro", "主页" to "home_page", "QQ" to "qq", "MSN" to "msn",
+        "关注数" to "follow_num", "粉丝数" to "fans_num",
+    ).forEach { (label, key) -> add(label to user.flowText(key)) }
+}.filter { (_, value) -> value.isNotBlank() }
 
 @Composable
 internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> Unit) {
@@ -69,135 +97,439 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
     val user = resource.data as? JSONObject
     val epoch by model.sessionEpoch.collectAsState()
     val action = rememberFlowAction()
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var blocking by remember(route, epoch) { mutableStateOf(false) }
-    FlowPage {
-        FlowStatus(resource)
-        FlowFeedback(action)
-        if (user != null) {
-            val name = user.flowUser()
-            val id = user.flowText("id").ifBlank { route.id }
-            val faceUrl = user.flowText("face_url")
-            val extendedColors = LocalForumColors.current
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        ReadingAvatar(
-                            user, model, size = 56.dp,
-                            open = if (faceUrl.isNotBlank()) ({ open(Route("media", label = "$name 的头像", id = faceUrl)) }) else null,
+    var headerSwiped by remember(route, epoch) { mutableStateOf(false) }
+
+    // On-demand, board-by-board historical post scan state for this profile,
+    // persisted in ForumViewModel per session epoch so returning from an opened
+    // thread keeps already-scanned boards and scroll position.
+    val userKey = route.id.ifBlank { user?.flowText("id").orEmpty() }
+    val cacheKey = route.id.ifBlank { "__self__" }
+    val restored = remember(cacheKey, epoch) { model.getProfilePostsSnapshot(epoch, cacheKey) ?: ProfilePostsSnapshot() }
+    var postsStarted by remember(cacheKey, epoch) { mutableStateOf(restored.started) }
+    var postsCursor by remember(cacheKey, epoch) { mutableIntStateOf(restored.cursor) }
+    var postsBoardPage by remember(cacheKey, epoch) { mutableIntStateOf(restored.boardPage) }
+    var postsHasMore by remember(cacheKey, epoch) { mutableStateOf(restored.hasMore) }
+    var postsScanned by remember(cacheKey, epoch) { mutableIntStateOf(restored.scanned) }
+    var postsTotalBoards by remember(cacheKey, epoch) { mutableIntStateOf(restored.totalBoards) }
+    var postsCheckingBoard by remember(cacheKey, epoch) { mutableStateOf(restored.checkingBoard) }
+    var postsLoading by remember(cacheKey, epoch) { mutableStateOf(false) }
+    var postsError by remember(cacheKey, epoch) { mutableStateOf("") }
+    val postBatches = remember(cacheKey, epoch) {
+        mutableStateListOf<ProfileBoardBatch>().apply { addAll(restored.batches) }
+    }
+    var scanJob by remember(cacheKey, epoch) { mutableStateOf<Job?>(null) }
+
+    fun persistPostsSnapshot() {
+        model.putProfilePostsSnapshot(
+            epoch,
+            cacheKey,
+            ProfilePostsSnapshot(
+                started = postsStarted,
+                cursor = postsCursor,
+                boardPage = postsBoardPage,
+                hasMore = postsHasMore,
+                scanned = postsScanned,
+                totalBoards = postsTotalBoards,
+                checkingBoard = postsCheckingBoard,
+                batches = postBatches.toList(),
+            ),
+        )
+    }
+
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) headerSwiped = false
+    }
+
+    fun loadNextPostsBatch(authorId: String) {
+        if (postsLoading || !postsHasMore || authorId.isBlank() || authorId.startsWith("IWhisper")) return
+        postsStarted = true
+        postsLoading = true
+        postsError = ""
+        persistPostsSnapshot()
+        scanJob = scope.launch {
+            try {
+                while (postsHasMore) {
+                    val data = model.call(
+                        "SearchUserPostsStep",
+                        flowArgs(
+                            "author" to authorId,
+                            "cursor" to postsCursor,
+                            "boardPage" to postsBoardPage,
+                            "maxBoardsPerStep" to 10,
+                            "size" to 20,
+                        ),
+                    ).optJSONObject("data") ?: break
+                    postsCursor = data.optInt("nextCursor", postsCursor)
+                    postsBoardPage = data.optInt("nextBoardPage", 1)
+                    postsScanned = data.optInt("scannedBoards", postsScanned)
+                    postsTotalBoards = data.optInt("totalBoards", postsTotalBoards)
+                    postsCheckingBoard = data.optString("lastCheckedBoard", postsCheckingBoard)
+                    postsHasMore = data.optBoolean("hasMore", false)
+                    if (data.optBoolean("found")) {
+                        val board = data.optString("board")
+                        val boardTitle = data.optString("boardDescription").ifBlank { board }
+                        val pageNum = data.optInt("boardPage", 1)
+                        val totalPages = data.optInt("boardTotalPages", pageNum)
+                        val articles = data.optJSONArray("articles").readingObjects()
+                        val batchKey = "$board#$pageNum"
+                        if (articles.isNotEmpty() && postBatches.none { it.key == batchKey }) {
+                            postBatches.add(ProfileBoardBatch(batchKey, board, boardTitle, pageNum, totalPages, articles))
+                        }
+                        persistPostsSnapshot()
+                        break
+                    }
+                    persistPostsSnapshot()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                postsError = failure.message.orEmpty().ifBlank { "搜索历史发帖失败，请重试" }
+            } finally {
+                postsLoading = false
+                scanJob = null
+                persistPostsSnapshot()
+            }
+        }
+    }
+
+    val resolvedUserId = user?.flowText("id").orEmpty().ifBlank { route.id }
+    val canSearchHistoryPosts = resolvedUserId.isNotBlank() && !resolvedUserId.startsWith("IWhisper")
+
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
+            modifier = Modifier
+                .widthIn(max = 760.dp)
+                .fillMaxSize()
+                .testTag("profile-screen")
+                .loadReadingPageAtEnd(
+                    listState,
+                    enabled = postsStarted && postsHasMore && !postsLoading && postsError.isBlank() && canSearchHistoryPosts,
+                    onMore = { loadNextPostsBatch(resolvedUserId) },
+                ),
+            state = listState,
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (resource.loading || resource.error.isNotEmpty() || action.error.isNotEmpty() || action.notice.isNotEmpty()) {
+                item("status") {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowStatus(resource)
+                        FlowFeedback(action)
+                    }
+                }
+            }
+            if (user != null) {
+                item("header") {
+                    val name = user.flowUser()
+                    val id = resolvedUserId
+                    val faceUrl = user.flowText("face_url")
+                    val extendedColors = LocalForumColors.current
+                    val triggerAskAiForUser: () -> Unit = {
+                        headerSwiped = false
+                        val summary = profileDetailFields(user).joinToString("\n") { (k, v) -> "$k：$v" }
+                        val quote = FloorQuotePayload(
+                            kind = "user",
+                            userId = id,
+                            author = name.ifBlank { id },
+                            content = summary.ifBlank { "北邮人论坛用户 $id" },
                         )
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    name.ifBlank { "个人资料" },
-                                    Modifier.weight(1f, fill = false),
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (user.optBoolean("is_online")) {
-                                    Surface(
-                                        color = extendedColors.successContainer,
-                                        shape = RoundedCornerShape(6.dp),
-                                    ) {
-                                        Text(
-                                            "在线",
-                                            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = extendedColors.success,
-                                        )
+                        val quoteId = model.stageFloorQuote(quote)
+                        open(Route("aiChat", "AI 问答", target = "quote:$quoteId"))
+                    }
+                    SwipeToAskAiBox(
+                        itemKey = "profile-header-$userKey",
+                        enabled = !own && id.isNotBlank(),
+                        isOpen = headerSwiped,
+                        onOpenChange = { headerSwiped = it },
+                        askTag = "profile-ask-ai-$id",
+                        onAskAi = triggerAskAiForUser,
+                        shape = RoundedCornerShape(14.dp),
+                        horizontalEdgeInset = 16.dp,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth().testTag("profile-header-card"),
+                        ) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    ReadingAvatar(
+                                        user, model, size = 56.dp,
+                                        open = if (faceUrl.isNotBlank()) ({ open(Route("media", label = "$name 的头像", id = faceUrl)) }) else null,
+                                    )
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                name.ifBlank { "个人资料" },
+                                                Modifier.weight(1f, fill = false),
+                                                style = MaterialTheme.typography.headlineSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (user.optBoolean("is_online")) {
+                                                Surface(
+                                                    color = extendedColors.successContainer,
+                                                    shape = RoundedCornerShape(6.dp),
+                                                ) {
+                                                    Text(
+                                                        "在线",
+                                                        Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = extendedColors.success,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (id.isNotBlank() && id != name) {
+                                            Text(
+                                                "ID $id",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (!own && id.isNotBlank()) {
+                                        Button(
+                                            onClick = { open(Route("mailCompose", id = id, target = "send")) },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) { Text("发私信") }
+                                        TextButton(
+                                            onClick = { blocking = true },
+                                            enabled = !action.busy,
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) { Text("加入黑名单", color = MaterialTheme.colorScheme.error) }
+                                    }
+                                    if (faceUrl.isNotBlank()) {
+                                        TextButton(
+                                            onClick = { open(Route("media", label = "$name 的头像", id = faceUrl)) },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) { Text("查看头像") }
                                     }
                                 }
                             }
-                            if (id.isNotBlank() && id != name) {
+                        }
+                    }
+                }
+            }
+            if (own) {
+                item("own-entries") {
+                    val entries = listOf(
+                        Triple("accounts", "账号管理", Icons.Default.AccountCircle),
+                        Triple("favorites", "收藏版面", Icons.Default.Star),
+                        Triple("collections", "收藏文章", Icons.Default.Favorite),
+                        Triple("history", "阅读历史", Icons.AutoMirrored.Filled.List),
+                        Triple("blacklist", "黑名单", Icons.Default.Warning),
+                        Triple("settings", "设置", Icons.Default.Settings),
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column {
+                            entries.forEachIndexed { index, (page, label, icon) ->
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                        .testTag("profile-$page")
+                                        .clickable { open(Route(page)) }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        icon,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                if (index < entries.lastIndex) {
+                                    HorizontalDivider(Modifier.padding(start = 48.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (user != null) {
+                item("details") {
+                    FlowProfileDetails(user)
+                }
+            }
+            if (user != null && canSearchHistoryPosts) {
+                item("history-posts-header") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth().testTag("profile-posts-card"),
+                    ) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("历史发帖", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        when {
+                                            !postsStarted -> "点击按版面逐个查找历史发帖，下滑继续抓取下一个有帖版面"
+                                            postsTotalBoards > 0 -> "已检查 $postsScanned / $postsTotalBoards 个版面 · 已找到 ${postBatches.sumOf { it.articles.size }} 篇"
+                                            else -> "正在准备版面目录…"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (!postsStarted) {
+                                    Button(
+                                        onClick = { loadNextPostsBatch(resolvedUserId) },
+                                        modifier = Modifier.heightIn(min = 44.dp).testTag("profile-posts-load"),
+                                    ) { Text("查看历史发帖") }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                items(postBatches, key = { it.key }) { batch ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth().testTag("profile-posts-board-${batch.board}"),
+                    ) {
+                        Column {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .background(LocalForumColors.current.subtleSurface)
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
                                 Text(
-                                    "ID $id",
+                                    if (batch.totalPages > 1) "${batch.boardTitle}（${batch.board} · 第 ${batch.page}/${batch.totalPages} 页）"
+                                    else "${batch.boardTitle}（${batch.board}）",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    "${batch.articles.size} 篇",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            batch.articles.forEachIndexed { idx, article ->
+                                val threadRoute = readingThreadRoute(article, batch.board)
+                                if (threadRoute != null) {
+                                    val detail = listOf(
+                                        readingDate(article.readingText("post_time").ifEmpty { article.readingText("postTime") }),
+                                        "回复 " + article.optInt("reply_count", article.optInt("num")),
+                                    ).filter(String::isNotBlank).joinToString(" · ")
+                                    Column(
+                                        Modifier.fillMaxWidth()
+                                            .clickable { open(threadRoute) }
+                                            .testTag("profile-post-${threadRoute.id}")
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Text(
+                                            threadRoute.label.ifBlank { "未命名主题" },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (detail.isNotBlank()) {
+                                            Text(
+                                                detail,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    if (idx < batch.articles.lastIndex) {
+                                        HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (postsStarted) {
+                    item("history-posts-footer") {
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (postsLoading) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Text(
+                                        if (postsTotalBoards > 0) "正在逐版查找（已查 $postsScanned/$postsTotalBoards · ${postsCheckingBoard.ifBlank { "…" }}）"
+                                        else "正在逐版查找历史发帖…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    TextButton(onClick = {
+                                        scanJob?.cancel()
+                                        scanJob = null
+                                        postsLoading = false
+                                    }) { Text("停止") }
+                                }
+                            } else if (postsError.isNotBlank()) {
+                                ReadingFailure(postsError, "profile-posts-retry") {
+                                    loadNextPostsBatch(resolvedUserId)
+                                }
+                            } else if (postsHasMore) {
+                                OutlinedButton(
+                                    onClick = { loadNextPostsBatch(resolvedUserId) },
+                                    modifier = Modifier.heightIn(min = 44.dp).testTag("profile-posts-more"),
+                                ) {
+                                    Text("继续查找下一个版面（下滑自动加载）")
+                                }
+                            } else {
+                                Text(
+                                    if (postBatches.isEmpty()) "已检查全部 $postsTotalBoards 个版面，未找到公开历史发帖"
+                                    else "已检查全部 $postsTotalBoards 个版面",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 6.dp),
                                 )
                             }
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (!own && id.isNotBlank()) {
-                            Button(
-                                onClick = { open(Route("mailCompose", id = id, target = "send")) },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("发私信") }
-                            TextButton(
-                                onClick = { blocking = true },
-                                enabled = !action.busy,
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("加入黑名单", color = MaterialTheme.colorScheme.error) }
-                        }
-                        if (faceUrl.isNotBlank()) {
-                            TextButton(
-                                onClick = { open(Route("media", label = "$name 的头像", id = faceUrl)) },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("查看头像") }
-                        }
-                    }
                 }
             }
         }
-        if (own) {
-            val entries = listOf(
-                Triple("accounts", "账号管理", Icons.Default.AccountCircle),
-                Triple("favorites", "收藏版面", Icons.Default.Star),
-                Triple("collections", "收藏文章", Icons.Default.Favorite),
-                Triple("history", "阅读历史", Icons.AutoMirrored.Filled.List),
-                Triple("blacklist", "黑名单", Icons.Default.Warning),
-                Triple("settings", "设置", Icons.Default.Settings),
-            )
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column {
-                    entries.forEachIndexed { index, (page, label, icon) ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .testTag("profile-$page")
-                                .clickable { open(Route(page)) }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Icon(
-                                icon,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        if (index < entries.lastIndex) {
-                            HorizontalDivider(Modifier.padding(start = 48.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                        }
-                    }
-                }
-            }
-        }
-        if (user != null) FlowProfileDetails(user)
     }
     if (blocking && user != null) {
         val username = user.flowText("id").ifBlank { route.id }
@@ -212,21 +544,7 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
 
 @Composable
 private fun FlowProfileDetails(user: JSONObject) {
-    val fields = buildList {
-        add("在线状态" to if (user.optBoolean("is_online")) "在线" else "离线")
-        add("注册状态" to if (user.optBoolean("is_register")) "已注册" else "未注册")
-        add("是否已关注" to if (user.optBoolean("is_follow")) "是" else "否")
-        add("是否为粉丝" to if (user.optBoolean("is_fan")) "是" else "否")
-        if (!user.optBoolean("is_hide")) {
-            add("上次登录时间" to flowTime(user.optLong("last_login_time")))
-            add("最后登录 IP" to user.flowText("last_login_ip"))
-        }
-        listOf(
-            "等级" to "level", "发帖数" to "post_count", "积分" to "score", "生命力" to "life",
-            "性别" to "gender", "星座" to "astro", "主页" to "home_page", "QQ" to "qq", "MSN" to "msn",
-            "关注数" to "follow_num", "粉丝数" to "fans_num",
-        ).forEach { (label, key) -> add(label to user.flowText(key)) }
-    }
+    val fields = remember(user) { profileDetailFields(user) }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -235,7 +553,7 @@ private fun FlowProfileDetails(user: JSONObject) {
     ) {
         SelectionContainer {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                fields.filter { (_, value) -> value.isNotBlank() }.forEach { (label, value) ->
+                fields.forEach { (label, value) ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
                             label,

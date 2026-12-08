@@ -3,13 +3,8 @@ package cn.byr.bbs.byrclient
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,16 +13,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -58,12 +49,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -73,23 +60,16 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -603,10 +583,12 @@ private fun ReadingFloor(
             askAi(plain)
         }
     }
-    SwipeToAskAiFloor(
-        floorKey = floorTag,
+    SwipeToAskAiBox(
+        itemKey = floorTag,
+        enabled = true,
         isOpen = swipedOpen,
         onOpenChange = onSwipedOpenChange,
+        askTag = "floor-ask-ai-$floorTag",
         onAskAi = triggerAskAi,
     ) {
     Column(
@@ -778,137 +760,6 @@ private fun ReadingFloor(
     }
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-}
-
-private val FloorAiRevealWidth = 84.dp
-
-/**
- * Wraps one thread floor so dragging left from the floor body slides the card
- * aside to reveal a theme-colored AI robot action tile. Swipes starting in the
- * leftmost or rightmost [DetailEdgeSwipeBand] (~36dp) stay unclaimed when the
- * floor is closed so the detail screen's edge-swipe-back gesture continues to
- * work without conflict.
- */
-@Composable
-private fun SwipeToAskAiFloor(
-    floorKey: String,
-    isOpen: Boolean,
-    onOpenChange: (Boolean) -> Unit,
-    onAskAi: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    val density = LocalDensity.current
-    val revealPx = with(density) { FloorAiRevealWidth.toPx() }
-    val edgePx = with(density) { DetailEdgeSwipeBand.toPx() }
-    val offset = remember(floorKey) { Animatable(0f) }
-    val scope = rememberCoroutineScope()
-    val currentOpen = rememberUpdatedState(isOpen)
-    val currentOnOpenChange = rememberUpdatedState(onOpenChange)
-    val extendedColors = LocalForumColors.current
-
-    LaunchedEffect(isOpen, revealPx) {
-        val target = if (isOpen) -revealPx else 0f
-        if (offset.value != target) {
-            offset.animateTo(target, tween(180, easing = FastOutSlowInEasing))
-        }
-    }
-
-    Box(Modifier.fillMaxWidth().clipToBounds()) {
-        // Right-aligned action tile matched to the foreground floor height
-        // without IntrinsicSize (safe with AndroidView GIFs and FlowRow).
-        Box(
-            Modifier.matchParentSize(),
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            val clickableNow = offset.value < -revealPx * 0.25f || isOpen
-            Column(
-                modifier = Modifier
-                    .width(FloorAiRevealWidth)
-                    .fillMaxHeight()
-                    .background(extendedColors.aiActionContainer)
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "问 AI"
-                    }
-                    .testTag("floor-ask-ai-$floorKey")
-                    .clickable(enabled = clickableNow, onClick = onAskAi)
-                    .padding(horizontal = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                AiRobotIcon(tint = extendedColors.onAiActionContainer, size = 26.dp)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "问 AI",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = extendedColors.onAiActionContainer,
-                    maxLines = 1,
-                )
-            }
-        }
-
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .graphicsLayer { translationX = offset.value }
-                .pointerInput(floorKey, revealPx, edgePx) {
-                    val slop = viewConfiguration.touchSlop
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val wasOpen = currentOpen.value
-                        // Preserve the detail page's ~36dp edge swipe-back bands when closed.
-                        if (!wasOpen && (down.position.x >= size.width - edgePx || down.position.x <= edgePx)) {
-                            return@awaitEachGesture
-                        }
-                        var claimed = false
-                        var last = down.position
-                        var travelX = 0f
-                        var travelY = 0f
-                        val startOffset = offset.value
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Main)
-                            if (event.changes.size != 1) break
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            if (!claimed && change.isConsumed) break
-                            val delta = change.position - last
-                            last = change.position
-                            travelX += delta.x
-                            travelY += delta.y
-                            if (!claimed) {
-                                if (abs(travelX) > slop || abs(travelY) > slop) {
-                                    val horizontal = abs(travelX) > abs(travelY) * 1.25f
-                                    val validDirection = if (wasOpen) travelX != 0f else travelX < 0f
-                                    if (!horizontal || !validDirection) break
-                                    claimed = true
-                                }
-                            }
-                            if (claimed) {
-                                change.consume()
-                                val next = (startOffset + travelX).coerceIn(-revealPx, 0f)
-                                scope.launch { offset.snapTo(next) }
-                            }
-                        }
-                        if (claimed) {
-                            val shouldOpen = if (wasOpen) {
-                                offset.value <= -revealPx * 0.65f
-                            } else {
-                                offset.value <= -revealPx * 0.40f
-                            }
-                            currentOnOpenChange.value(shouldOpen)
-                            val target = if (shouldOpen) -revealPx else 0f
-                            scope.launch { offset.animateTo(target, tween(180, easing = FastOutSlowInEasing)) }
-                        } else if (wasOpen && abs(travelX) <= slop && abs(travelY) <= slop) {
-                            currentOnOpenChange.value(false)
-                            scope.launch { offset.animateTo(0f, tween(160, easing = FastOutSlowInEasing)) }
-                        }
-                    }
-                },
-        ) {
-            content()
-        }
-    }
 }
 
 @Composable

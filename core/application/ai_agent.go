@@ -28,6 +28,7 @@ func buildAISystemPrompt(now time.Time, webSearchOn bool, nativeWebSearch bool) 
    - 问「今天有什么新鲜事/热门」优先用 forum_get_hot(kind="topten")；需要看各模块活跃度用 forum_get_traffic。
    - 问「查某话题/实习/征友/某关键词」优先用 forum_search_articles 定位帖子，必要时再用 forum_get_thread 或 forum_search_threads 阅读正文。
    - 若用户引用了帖子中的某个楼层提问，请优先围绕该引用楼层直接解答；若用户要求结合上下文或分析整帖，再调用 forum_get_thread 读取该帖其他楼层。
+   - 若用户引用了某位论坛用户的资料提问，请围绕该用户信息解答；若用户想了解该用户的发帖情况，可调用 forum_search_articles(author=用户ID) 或 forum_get_user 查询。
    - 引用具体论坛帖子时，请在回答中保留可点击的 Markdown 链接格式：[帖子标题](byr://thread/版面英文名/帖子ID)（例如 [实习分享](byr://thread/JobInfo/12345)），方便用户一键打开原帖。
 `)
 	if webSearchOn {
@@ -48,6 +49,24 @@ func formatQuotedUserMessage(question string, quote *AIQuote) string {
 		return question
 	}
 	var sb strings.Builder
+	if strings.EqualFold(strings.TrimSpace(quote.Kind), "user") {
+		sb.WriteString("【引用论坛用户资料】\n")
+		label := strings.TrimSpace(quote.Author)
+		uid := strings.TrimSpace(quote.UserID)
+		if label != "" && uid != "" && label != uid {
+			fmt.Fprintf(&sb, "用户：%s (ID: %s)\n", label, uid)
+		} else if uid != "" {
+			fmt.Fprintf(&sb, "用户 ID：%s\n", uid)
+		} else if label != "" {
+			fmt.Fprintf(&sb, "用户：%s\n", label)
+		}
+		if content := strings.TrimSpace(quote.Content); content != "" {
+			fmt.Fprintf(&sb, "资料信息：\n%s\n", limitRunes(content, 2400))
+		}
+		sb.WriteString("\n【用户提问】\n")
+		sb.WriteString(question)
+		return sb.String()
+	}
 	sb.WriteString("【引用帖子楼层】\n")
 	if quote.ThreadTitle != "" {
 		fmt.Fprintf(&sb, "帖子：《%s》\n", quote.ThreadTitle)
@@ -89,8 +108,16 @@ func deriveConversationTitle(question string, quote *AIQuote) string {
 	if q != "" {
 		return limitRunes(q, 28)
 	}
-	if quote != nil && strings.TrimSpace(quote.ThreadTitle) != "" {
-		return limitRunes("关于《"+strings.TrimSpace(quote.ThreadTitle)+"》", 28)
+	if quote != nil {
+		if strings.EqualFold(strings.TrimSpace(quote.Kind), "user") {
+			name := firstNonEmpty(quote.Author, quote.UserID)
+			if name != "" {
+				return limitRunes("关于用户 "+name, 28)
+			}
+		}
+		if strings.TrimSpace(quote.ThreadTitle) != "" {
+			return limitRunes("关于《"+strings.TrimSpace(quote.ThreadTitle)+"》", 28)
+		}
 	}
 	return "新对话"
 }
@@ -149,7 +176,7 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 	var quoteCopy *AIQuote
 	if req.Quote != nil {
 		cp := *req.Quote
-		if cp.ThreadURL == "" && cp.Board != "" && cp.ThreadID != "" {
+		if !strings.EqualFold(strings.TrimSpace(cp.Kind), "user") && cp.ThreadURL == "" && cp.Board != "" && cp.ThreadID != "" {
 			cp.ThreadURL = a.forum.ThreadURL(cp.Board, cp.ThreadID)
 		}
 		quoteCopy = &cp
@@ -210,7 +237,7 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 		citeSeen[key] = true
 		citations = append(citations, c)
 	}
-	if quoteCopy != nil && quoteCopy.Board != "" && quoteCopy.ThreadID != "" {
+	if quoteCopy != nil && !strings.EqualFold(strings.TrimSpace(quoteCopy.Kind), "user") && quoteCopy.Board != "" && quoteCopy.ThreadID != "" {
 		addCitation(AICitation{
 			Kind:     "thread",
 			Title:    firstNonEmpty(quoteCopy.ThreadTitle, "引用原帖"),

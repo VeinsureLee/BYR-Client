@@ -35,18 +35,22 @@ import kotlin.coroutines.resumeWithException
 internal class ForumException(val code: String, message: String) : Exception(message)
 
 internal data class FloorQuotePayload(
-    val board: String,
-    val boardTitle: String,
-    val threadId: String,
-    val threadTitle: String,
-    val floorId: String,
-    val position: Int,
-    val author: String,
-    val postTime: String,
-    val content: String,
+    val kind: String = "floor", // "floor" | "user"
+    val userId: String = "",
+    val board: String = "",
+    val boardTitle: String = "",
+    val threadId: String = "",
+    val threadTitle: String = "",
+    val floorId: String = "",
+    val position: Int = 0,
+    val author: String = "",
+    val postTime: String = "",
+    val content: String = "",
     val threadUrl: String = "",
 ) {
     fun toJson(): JSONObject = JSONObject()
+        .put("kind", kind)
+        .put("userId", userId)
         .put("board", board)
         .put("boardTitle", boardTitle)
         .put("threadId", threadId)
@@ -58,6 +62,26 @@ internal data class FloorQuotePayload(
         .put("content", content)
         .put("threadUrl", threadUrl)
 }
+
+internal data class ProfileBoardBatch(
+    val key: String,
+    val board: String,
+    val boardTitle: String,
+    val page: Int,
+    val totalPages: Int,
+    val articles: List<JSONObject>,
+)
+
+internal data class ProfilePostsSnapshot(
+    val started: Boolean = false,
+    val cursor: Int = 0,
+    val boardPage: Int = 1,
+    val hasMore: Boolean = true,
+    val scanned: Int = 0,
+    val totalBoards: Int = 0,
+    val checkingBoard: String = "",
+    val batches: List<ProfileBoardBatch> = emptyList(),
+)
 
 internal class ForumViewModel(application: Application) : AndroidViewModel(application) {
     private val workers = Executors.newFixedThreadPool(6)
@@ -82,6 +106,20 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
     // cleared whenever the account changes.
     internal val readingCache = ReadingCache()
     private val stagedQuotes = LinkedHashMap<String, FloorQuotePayload>()
+    private val profilePostsCache = LinkedHashMap<String, ProfilePostsSnapshot>()
+
+    fun getProfilePostsSnapshot(epoch: Int, key: String): ProfilePostsSnapshot? =
+        synchronized(profilePostsCache) { profilePostsCache["$epoch:$key"] }
+
+    fun putProfilePostsSnapshot(epoch: Int, key: String, snapshot: ProfilePostsSnapshot) {
+        synchronized(profilePostsCache) {
+            profilePostsCache["$epoch:$key"] = snapshot
+            while (profilePostsCache.size > 16) {
+                val first = profilePostsCache.keys.iterator().next()
+                profilePostsCache.remove(first)
+            }
+        }
+    }
 
     fun stageFloorQuote(quote: FloorQuotePayload): String {
         val id = UUID.randomUUID().toString().substring(0, 8)
@@ -138,6 +176,7 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
         if (generation != _sessionEpoch.value) {
             readingCache.clear()
             synchronized(stagedQuotes) { stagedQuotes.clear() }
+            synchronized(profilePostsCache) { profilePostsCache.clear() }
         }
         _sessionEpoch.value = generation
         _username.value = if (session.optBoolean("Authenticated")) session.optString("Username") else ""

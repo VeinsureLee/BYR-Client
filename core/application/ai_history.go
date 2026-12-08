@@ -53,7 +53,8 @@ func conversationMatchesKeyword(conv AIConversation, q string) bool {
 		if msg.Quote != nil {
 			if strings.Contains(strings.ToLower(msg.Quote.ThreadTitle), q) ||
 				strings.Contains(strings.ToLower(msg.Quote.Content), q) ||
-				strings.Contains(strings.ToLower(msg.Quote.Author), q) {
+				strings.Contains(strings.ToLower(msg.Quote.Author), q) ||
+				strings.Contains(strings.ToLower(msg.Quote.UserID), q) {
 				return true
 			}
 		}

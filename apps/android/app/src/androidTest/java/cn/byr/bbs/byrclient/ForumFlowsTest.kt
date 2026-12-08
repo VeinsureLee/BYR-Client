@@ -1217,6 +1217,51 @@ class ForumFlowsTest {
         awaitTag("board-screen", 20_000)
     }
 
+    @Test
+    fun aiHistoryDrawerDeepSeekBarAndProfileAskAiWithLazyPosts() {
+        loginFixture()
+        // DeepSeek-style bottom composer controls and ChatGPT-style slide-out history drawer.
+        awaitTag("ai-provider-chip", 15_000)
+        awaitTag("ai-web-toggle", 15_000)
+        device.onNodeWithTag("ai-history-entry").performClick()
+        awaitTag("ai-history-drawer", 10_000)
+        awaitTag("ai-drawer-new", 10_000)
+        device.onNodeWithTag("ai-drawer-close").performClick()
+        device.waitUntil(timeoutMillis = 10_000) { !hasTag("ai-history-drawer") }
+
+        // Open another user's profile via user search.
+        device.onNodeWithTag("search-mode-user").performClick()
+        device.onNodeWithTag("search-query").performTextReplacement("author")
+        device.onNodeWithTag("search-submit").performClick()
+        awaitTag("profile-header-card", 20_000)
+
+        // Left-swiping the other user's header card reveals Ask AI and quotes their profile.
+        device.onNodeWithTag("profile-header-card").performTouchInput {
+            swipe(
+                start = Offset(width * 0.65f, centerY),
+                end = Offset(width * 0.15f, centerY),
+            )
+        }
+        awaitTag("profile-ask-ai-author", 10_000)
+        device.onNodeWithTag("profile-ask-ai-author").performClick()
+        awaitTag("ai-chat-panel", 15_000)
+        awaitTag("ai-pending-quote", 15_000)
+        awaitTextContains("引用用户：author")
+
+        // Returning to the profile, historical posts stay idle until clicked and load one board at a time.
+        device.onNodeWithTag("back").performClick()
+        awaitTag("profile-screen", 15_000)
+        val beforeSearch = requestCount("GET /open/search/article.json")
+        device.onNodeWithTag("profile-screen").performScrollToNode(hasTestTag("profile-posts-load"))
+        assertEquals(beforeSearch, requestCount("GET /open/search/article.json"))
+        device.onNodeWithTag("profile-posts-load").performClick()
+        awaitTag("profile-posts-board-Other", 20_000)
+        check(!hasTag("profile-posts-board-Test")) { "first step should stop after one board with posts" }
+        device.onNodeWithTag("profile-screen").performScrollToNode(hasTestTag("profile-posts-more"))
+        device.onNodeWithTag("profile-posts-more").performClick()
+        awaitTag("profile-posts-board-Test", 20_000)
+    }
+
     /**
      * Every audio play/pause control on screen, in tree order. The idle bar and
      * the active player share one visual slot but not one tag (the idle row is

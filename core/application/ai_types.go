@@ -74,12 +74,14 @@ type SaveAISearchConfigRequest struct {
 	ClearKey bool   `json:"clearKey,omitempty"`
 }
 
-// AIQuote represents a quoted thread floor attached to a user question.
+// AIQuote represents a quoted thread floor or user profile attached to a user question.
 type AIQuote struct {
-	Board       string `json:"board"`
+	Kind        string `json:"kind,omitempty"` // "" or "floor" | "user"
+	UserID      string `json:"userId,omitempty"`
+	Board       string `json:"board,omitempty"`
 	BoardTitle  string `json:"boardTitle,omitempty"`
-	ThreadID    string `json:"threadId"`
-	ThreadTitle string `json:"threadTitle"`
+	ThreadID    string `json:"threadId,omitempty"`
+	ThreadTitle string `json:"threadTitle,omitempty"`
 	FloorID     string `json:"floorId,omitempty"`
 	Position    int    `json:"position,omitempty"`
 	Author      string `json:"author,omitempty"`

@@ -4,11 +4,17 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +24,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,18 +36,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
@@ -48,7 +57,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,29 +68,42 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -102,8 +123,9 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
+import kotlin.math.abs
 
-/** Clean custom vector robot icon used for the floor left-swipe action and AI empty states. */
+/** Clean custom vector robot icon used for left-swipe actions and AI empty states. */
 @Composable
 internal fun AiRobotIcon(
     tint: Color,
@@ -115,7 +137,6 @@ internal fun AiRobotIcon(
         val h = this.size.height
         val stroke = (w * 0.085f).coerceAtLeast(1.8f)
 
-        // Antenna stem & tip
         drawLine(
             color = tint,
             start = Offset(w * 0.50f, h * 0.14f),
@@ -128,8 +149,6 @@ internal fun AiRobotIcon(
             radius = w * 0.065f,
             center = Offset(w * 0.50f, h * 0.12f),
         )
-
-        // Side ears
         drawLine(
             color = tint,
             start = Offset(w * 0.10f, h * 0.50f),
@@ -144,8 +163,6 @@ internal fun AiRobotIcon(
             strokeWidth = stroke,
             cap = StrokeCap.Round,
         )
-
-        // Rounded robot head frame
         drawRoundRect(
             color = tint,
             topLeft = Offset(w * 0.17f, h * 0.28f),
@@ -153,12 +170,8 @@ internal fun AiRobotIcon(
             cornerRadius = CornerRadius(w * 0.16f, w * 0.16f),
             style = Stroke(width = stroke),
         )
-
-        // Eyes
         drawCircle(color = tint, radius = w * 0.065f, center = Offset(w * 0.38f, h * 0.52f))
         drawCircle(color = tint, radius = w * 0.065f, center = Offset(w * 0.62f, h * 0.52f))
-
-        // Friendly mouth bar
         drawLine(
             color = tint,
             start = Offset(w * 0.38f, h * 0.70f),
@@ -166,6 +179,142 @@ internal fun AiRobotIcon(
             strokeWidth = stroke * 0.9f,
             cap = StrokeCap.Round,
         )
+    }
+}
+
+private val SwipeAskAiRevealWidth = 84.dp
+
+/**
+ * Shared left-swipe reveal container used by both thread floors and other users'
+ * profile headers. Dragging left from the body reveals a theme-colored AI robot
+ * action tile on the right while keeping the leftmost and rightmost
+ * [DetailEdgeSwipeBand] (~36dp) free for detail edge-swipe-back.
+ */
+@Composable
+internal fun SwipeToAskAiBox(
+    itemKey: String,
+    enabled: Boolean,
+    isOpen: Boolean,
+    onOpenChange: (Boolean) -> Unit,
+    askTag: String,
+    onAskAi: () -> Unit,
+    modifier: Modifier = Modifier,
+    shape: RoundedCornerShape = RoundedCornerShape(0.dp),
+    horizontalEdgeInset: Dp = 0.dp,
+    content: @Composable () -> Unit,
+) {
+    if (!enabled) {
+        Box(modifier) { content() }
+        return
+    }
+    val density = LocalDensity.current
+    val revealPx = with(density) { SwipeAskAiRevealWidth.toPx() }
+    val edgePx = with(density) { (DetailEdgeSwipeBand - horizontalEdgeInset).coerceAtLeast(0.dp).toPx() }
+    val offset = remember(itemKey) { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val currentOpen = rememberUpdatedState(isOpen)
+    val currentOnOpenChange = rememberUpdatedState(onOpenChange)
+    val extendedColors = LocalForumColors.current
+
+    LaunchedEffect(isOpen, revealPx) {
+        val target = if (isOpen) -revealPx else 0f
+        if (offset.value != target) {
+            offset.animateTo(target, tween(180, easing = FastOutSlowInEasing))
+        }
+    }
+
+    Box(modifier.fillMaxWidth().clip(shape).clipToBounds()) {
+        Box(
+            Modifier.matchParentSize(),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            val clickableNow = offset.value < -revealPx * 0.25f || isOpen
+            Column(
+                modifier = Modifier
+                    .width(SwipeAskAiRevealWidth)
+                    .fillMaxHeight()
+                    .background(extendedColors.aiActionContainer)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "问 AI"
+                    }
+                    .testTag(askTag)
+                    .clickable(enabled = clickableNow, onClick = onAskAi)
+                    .padding(horizontal = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                AiRobotIcon(tint = extendedColors.onAiActionContainer, size = 26.dp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "问 AI",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = extendedColors.onAiActionContainer,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .graphicsLayer { translationX = offset.value }
+                .pointerInput(itemKey, revealPx, edgePx) {
+                    val slop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val wasOpen = currentOpen.value
+                        if (!wasOpen && (down.position.x >= size.width - edgePx || down.position.x <= edgePx)) {
+                            return@awaitEachGesture
+                        }
+                        var claimed = false
+                        var last = down.position
+                        var travelX = 0f
+                        var travelY = 0f
+                        val startOffset = offset.value
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            if (event.changes.size != 1) break
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            if (!claimed && change.isConsumed) break
+                            val delta = change.position - last
+                            last = change.position
+                            travelX += delta.x
+                            travelY += delta.y
+                            if (!claimed) {
+                                if (abs(travelX) > slop || abs(travelY) > slop) {
+                                    val horizontal = abs(travelX) > abs(travelY) * 1.25f
+                                    val validDirection = if (wasOpen) travelX != 0f else travelX < 0f
+                                    if (!horizontal || !validDirection) break
+                                    claimed = true
+                                }
+                            }
+                            if (claimed) {
+                                change.consume()
+                                val next = (startOffset + travelX).coerceIn(-revealPx, 0f)
+                                scope.launch { offset.snapTo(next) }
+                            }
+                        }
+                        if (claimed) {
+                            val shouldOpen = if (wasOpen) {
+                                offset.value <= -revealPx * 0.65f
+                            } else {
+                                offset.value <= -revealPx * 0.40f
+                            }
+                            currentOnOpenChange.value(shouldOpen)
+                            val target = if (shouldOpen) -revealPx else 0f
+                            scope.launch { offset.animateTo(target, tween(180, easing = FastOutSlowInEasing)) }
+                        } else if (wasOpen && abs(travelX) <= slop && abs(travelY) <= slop) {
+                            currentOnOpenChange.value(false)
+                            scope.launch { offset.animateTo(0f, tween(160, easing = FastOutSlowInEasing)) }
+                        }
+                    }
+                },
+        ) {
+            content()
+        }
     }
 }
 
@@ -269,6 +418,8 @@ internal fun FlowAIChatScreen(route: Route, model: ForumViewModel, open: (Route)
     }
 }
 
+private val HistoryDrawerWidth = 290.dp
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AIChatPanel(
@@ -278,12 +429,14 @@ internal fun AIChatPanel(
     initialConversationId: String = "",
     initialQuoteId: String = "",
     embedded: Boolean = false,
+    scrollableHeader: (@Composable (onOpenDrawer: () -> Unit, onNewChat: () -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val aiSettings by model.aiSettings.collectAsState()
+    val density = LocalDensity.current
 
     LaunchedEffect(model, epoch) {
         model.refreshAISettings()
@@ -318,6 +471,51 @@ internal fun AIChatPanel(
     var sendError by remember { mutableStateOf("") }
     var providerMenuOpen by remember { mutableStateOf(false) }
 
+    // ChatGPT-style left slide-out history drawer state.
+    val drawerWidthPx = with(density) { HistoryDrawerWidth.toPx() }
+    val drawerProgress = remember(epoch) { Animatable(0f) }
+    var drawerOpen by remember(epoch) { mutableStateOf(false) }
+    var historyRevision by remember(epoch) { mutableIntStateOf(0) }
+    var drawerSearch by remember(epoch) { mutableStateOf("") }
+    var drawerItems by remember(epoch) { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var drawerLoading by remember(epoch) { mutableStateOf(false) }
+    var drawerError by remember(epoch) { mutableStateOf("") }
+    var deletingHistory by remember(epoch) { mutableStateOf<JSONObject?>(null) }
+    var confirmClearHistory by remember(epoch) { mutableStateOf(false) }
+
+    fun openDrawer() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        drawerOpen = true
+        historyRevision++
+        scope.launch { drawerProgress.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) }
+    }
+
+    fun closeDrawer() {
+        drawerOpen = false
+        scope.launch { drawerProgress.animateTo(0f, tween(180, easing = FastOutSlowInEasing)) }
+    }
+
+    BackHandler(enabled = drawerOpen) {
+        closeDrawer()
+    }
+
+    LaunchedEffect(epoch, drawerOpen, drawerSearch, historyRevision) {
+        if (!drawerOpen) return@LaunchedEffect
+        drawerLoading = true
+        drawerError = ""
+        try {
+            val resp = model.call("ListAIConversations", flowArgs("keyword" to drawerSearch.trim()))
+            drawerItems = resp.opt("data").flowObjects()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            drawerError = failure.message.orEmpty().ifBlank { "加载历史对话失败" }
+        } finally {
+            drawerLoading = false
+        }
+    }
+
     val effectiveProviderId = selectedProvider.ifBlank { activeProviderDefault }
     val effectiveProvider = providers.firstOrNull { it.optString("id") == effectiveProviderId }
         ?: providers.firstOrNull { it.optBoolean("hasKey") }
@@ -328,9 +526,33 @@ internal fun AIChatPanel(
         "deepseek" -> "DeepSeek"
         else -> "AI"
     }
-    val effectiveModelName = effectiveProvider?.optString("model").orEmpty()
 
     val listState = rememberLazyListState()
+
+    fun startNewChat() {
+        streamingJob?.cancel()
+        streamingJob = null
+        conversationId = ""
+        messages.clear()
+        quoteConsumed = true
+        pendingQuote = null
+        sendError = ""
+        if (drawerOpen) closeDrawer()
+    }
+
+    fun selectConversation(id: String) {
+        if (id.isBlank()) return
+        streamingJob?.cancel()
+        streamingJob = null
+        quoteConsumed = true
+        pendingQuote = null
+        sendError = ""
+        if (id != conversationId) {
+            messages.clear()
+            conversationId = id
+        }
+        closeDrawer()
+    }
 
     LaunchedEffect(epoch, conversationId) {
         if (conversationId.isBlank() || messages.isNotEmpty() || streamingJob != null) return@LaunchedEffect
@@ -355,7 +577,8 @@ internal fun AIChatPanel(
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length) {
         if (messages.isNotEmpty()) {
-            runCatching { listState.scrollToItem(messages.lastIndex) }
+            // Item 0 is the scrollable header; messages start after it.
+            runCatching { listState.scrollToItem(messages.size) }
         }
     }
 
@@ -488,6 +711,7 @@ internal fun AIChatPanel(
                 } else {
                     updateAssistant { it.copy(streaming = false) }
                 }
+                historyRevision++
             } catch (cancelled: CancellationException) {
                 updateAssistant { cur ->
                     val content = if (cur.content.isBlank()) "（已停止生成）"
@@ -495,12 +719,10 @@ internal fun AIChatPanel(
                     else cur.content + "\n\n（已停止生成）"
                     cur.copy(content = content, streaming = false)
                 }
+                historyRevision++
             } catch (failure: Exception) {
                 val msg = failure.message.orEmpty().ifBlank { "AI 请求失败，请重试" }
-                updateAssistant { cur ->
-                    if (cur.content.isBlank()) cur.copy(streaming = false, error = msg)
-                    else cur.copy(streaming = false, error = msg)
-                }
+                updateAssistant { cur -> cur.copy(streaming = false, error = msg) }
             } finally {
                 streamingJob = null
             }
@@ -508,221 +730,551 @@ internal fun AIChatPanel(
         streamingJob = job
     }
 
-    Column(Modifier.fillMaxSize().testTag("ai-chat-panel")) {
-        // Compact control bar: provider switch + web search + new chat + history
-        Surface(color = MaterialTheme.colorScheme.surface) {
-            Row(
-                Modifier.fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+    val drawerOpenState = rememberUpdatedState(drawerOpen)
+    val drawerGestureModifier = Modifier.pointerInput(embedded, drawerWidthPx) {
+        val slop = viewConfiguration.touchSlop
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val wasOpen = drawerOpenState.value
+            // When closed on a pushed detail screen, leave edges for detail back swipe;
+            // on the root Search tab (embedded == true), Tab 0 has no left neighbour so
+            // pulling left-to-right opens the ChatGPT history sidebar while right-to-left
+            // still bubbles up to HorizontalPager to reach Sections!
+            if (!wasOpen && !embedded) return@awaitEachGesture
+            var claimed = false
+            var last = down.position
+            var travelX = 0f
+            var travelY = 0f
+            val start = drawerProgress.value
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                if (event.changes.size != 1) break
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) break
+                if (!claimed && change.isConsumed) break
+                val delta = change.position - last
+                last = change.position
+                travelX += delta.x
+                travelY += delta.y
+                if (!claimed) {
+                    if (abs(travelX) > slop || abs(travelY) > slop) {
+                        val horizontal = abs(travelX) > abs(travelY) * 1.25f
+                        val validDir = if (wasOpen) travelX < 0f else travelX > 0f
+                        if (!horizontal || !validDir) break
+                        claimed = true
+                    }
+                }
+                if (claimed) {
+                    change.consume()
+                    val next = (start + travelX / drawerWidthPx).coerceIn(0f, 1f)
+                    scope.launch { drawerProgress.snapTo(next) }
+                }
+            }
+            if (claimed) {
+                val openNow = if (wasOpen) drawerProgress.value > 0.65f else drawerProgress.value > 0.28f
+                if (openNow) openDrawer() else closeDrawer()
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().clipToBounds().then(drawerGestureModifier).testTag("ai-chat-panel")) {
+        Column(Modifier.fillMaxSize()) {
+            if (loadingHistory) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            if (sendError.isNotBlank()) {
+                ReadingFailure(sendError, "ai-error")
+            }
+
+            // Everything above the composer (mode chips, history/new actions, welcome, messages)
+            // lives inside one LazyColumn so headers scroll away smoothly with the conversation.
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth().testTag("ai-messages"),
+                state = listState,
+                contentPadding = PaddingValues(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box {
-                    FilterChip(
-                        selected = configured,
-                        onClick = { providerMenuOpen = true },
-                        label = {
-                            Text(
-                                if (configured) "$effectiveProviderLabel · ${effectiveModelName.ifBlank { "默认" }}"
-                                else "配置 API Key",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        modifier = Modifier.testTag("ai-provider-chip"),
-                    )
-                    DropdownMenu(expanded = providerMenuOpen, onDismissRequest = { providerMenuOpen = false }) {
-                        providers.forEach { item ->
-                            val id = item.optString("id")
-                            val hasKey = item.optBoolean("hasKey")
-                            val name = item.optString("name")
-                            val m = item.optString("model")
-                            DropdownMenuItem(
-                                text = {
-                                    Text(if (hasKey) "$name ($m)" else "$name（未配置）")
-                                },
-                                enabled = hasKey,
-                                onClick = {
-                                    providerMenuOpen = false
-                                    selectedProvider = id
-                                },
-                            )
+                item(key = "ai-scroll-header") {
+                    Column(Modifier.fillMaxWidth()) {
+                        if (scrollableHeader != null) {
+                            scrollableHeader(::openDrawer, ::startNewChat)
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                TextButton(
+                                    onClick = ::openDrawer,
+                                    modifier = Modifier.defaultMinSize(minHeight = 44.dp).testTag("ai-history-entry"),
+                                ) {
+                                    Icon(Icons.Default.Menu, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("历史对话")
+                                }
+                                TextButton(
+                                    onClick = ::startNewChat,
+                                    modifier = Modifier.defaultMinSize(minHeight = 44.dp).testTag("ai-new-chat"),
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("新对话")
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("管理 API Key 与模型设置") },
-                            leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            onClick = {
-                                providerMenuOpen = false
-                                open(Route("aiSettings", "AI 模型与 API Key"))
-                            },
-                        )
                     }
                 }
 
-                FilterChip(
-                    selected = webSearchOn,
-                    onClick = { webSearchOverride = !webSearchOn },
-                    label = { Text(if (webSearchOn) "联网：开" else "联网：关") },
-                    modifier = Modifier.testTag("ai-web-toggle"),
-                )
+                if (!configured && messages.isEmpty()) {
+                    item(key = "ai-unconfigured") {
+                        Box(Modifier.padding(horizontal = 12.dp)) {
+                            AiUnconfiguredCard { open(Route("aiSettings", "AI 模型与 API Key")) }
+                        }
+                    }
+                } else if (messages.isEmpty()) {
+                    item(key = "ai-welcome") {
+                        Box(Modifier.padding(horizontal = 12.dp)) {
+                            AiWelcomeCard(pendingQuote = pendingQuote) { prompt ->
+                                sendQuestion(prompt)
+                            }
+                        }
+                    }
+                }
 
-                TextButton(
-                    onClick = {
-                        streamingJob?.cancel()
-                        streamingJob = null
+                items(messages, key = { it.id }) { msg ->
+                    Box(Modifier.padding(horizontal = 12.dp)) {
+                        if (msg.role == "user") {
+                            AiUserBubble(msg, open)
+                        } else {
+                            AiAssistantBubble(msg, context, open)
+                        }
+                    }
+                }
+            }
+
+            // DeepSeek-style bottom composer: quote preview + short single-line placeholder
+            // input + model picker & web search pills directly underneath next to Send.
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Surface(
+                        color = LocalForumColors.current.subtleSurface,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val activeQuote = pendingQuote
+                            if (activeQuote != null) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth().testTag("ai-pending-quote"),
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            val header = if (activeQuote.kind == "user") {
+                                                val uid = activeQuote.userId.takeIf(String::isNotBlank)?.let { " ($it)" }.orEmpty()
+                                                "引用用户：${activeQuote.author.ifBlank { activeQuote.userId }}$uid"
+                                            } else {
+                                                "引用 #${activeQuote.position} ${activeQuote.author.ifBlank { "匿名" }} · ${activeQuote.threadTitle}"
+                                            }
+                                            Text(
+                                                header,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                activeQuote.content.replace("\n", " "),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                quoteConsumed = true
+                                                pendingQuote = null
+                                            },
+                                            modifier = Modifier.size(36.dp).testTag("ai-clear-quote"),
+                                        ) {
+                                            Icon(Icons.Default.Close, contentDescription = "取消引用", modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+
+                            val shortPlaceholder = when {
+                                !configured -> "请先配置 API Key"
+                                activeQuote != null -> "针对引用内容提问…"
+                                else -> "向 AI 提问…"
+                            }
+                            Box(
+                                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (inputText.isEmpty()) {
+                                    Text(
+                                        shortPlaceholder,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = inputText,
+                                    onValueChange = { inputText = it },
+                                    enabled = streamingJob == null,
+                                    maxLines = 4,
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 28.dp).testTag("ai-input"),
+                                )
+                            }
+
+                            // DeepSeek-style action strip inside composer: Model selector + Web Search + Send
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = if (configured) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.errorContainer,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (configured) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.error,
+                                        ),
+                                        modifier = Modifier.heightIn(min = 34.dp)
+                                            .testTag("ai-provider-chip")
+                                            .clickable { providerMenuOpen = true },
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                if (configured) effectiveProviderLabel else "配置 Key",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (configured) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onErrorContainer,
+                                                maxLines = 1,
+                                            )
+                                            Icon(
+                                                Icons.Default.KeyboardArrowDown,
+                                                contentDescription = "选择模型",
+                                                modifier = Modifier.size(16.dp),
+                                                tint = if (configured) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onErrorContainer,
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(expanded = providerMenuOpen, onDismissRequest = { providerMenuOpen = false }) {
+                                        providers.forEach { item ->
+                                            val id = item.optString("id")
+                                            val hasKey = item.optBoolean("hasKey")
+                                            val name = item.optString("name")
+                                            val m = item.optString("model")
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(if (hasKey) "$name · $m" else "$name（未配置）")
+                                                },
+                                                leadingIcon = if (id == effectiveProviderId && hasKey) ({
+                                                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                }) else null,
+                                                enabled = hasKey,
+                                                onClick = {
+                                                    providerMenuOpen = false
+                                                    selectedProvider = id
+                                                },
+                                            )
+                                        }
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("API Key 与模型设置") },
+                                            leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                providerMenuOpen = false
+                                                open(Route("aiSettings", "AI 模型与 API Key"))
+                                            },
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (webSearchOn) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (webSearchOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    ),
+                                    modifier = Modifier.heightIn(min = 34.dp)
+                                        .testTag("ai-web-toggle")
+                                        .clickable { webSearchOverride = !webSearchOn },
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Search,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                            tint = if (webSearchOn) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            "联网搜索",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (webSearchOn) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (webSearchOn) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+
+                                Spacer(Modifier.weight(1f))
+
+                                if (streamingJob != null) {
+                                    FilledIconButton(
+                                        onClick = {
+                                            streamingJob?.cancel()
+                                            streamingJob = null
+                                        },
+                                        colors = IconButtonDefaults.filledIconButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                        ),
+                                        modifier = Modifier.size(38.dp).testTag("ai-stop"),
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "停止生成", modifier = Modifier.size(18.dp))
+                                    }
+                                } else {
+                                    FilledIconButton(
+                                        onClick = { sendQuestion(inputText) },
+                                        enabled = inputText.isNotBlank(),
+                                        modifier = Modifier.size(38.dp).testTag("ai-send"),
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "发送", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ChatGPT-style slide-out History Drawer overlay
+        val progress = drawerProgress.value
+        if (progress > 0.005f || drawerOpen) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.42f * progress))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = ::closeDrawer,
+                    ),
+            )
+            Row(
+                Modifier
+                    .fillMaxHeight()
+                    .width(HistoryDrawerWidth)
+                    .graphicsLayer { translationX = -drawerWidthPx * (1f - progress) }
+                    .testTag("ai-history-drawer"),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                ) {
+                    Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = ::startNewChat,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("ai-drawer-new"),
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("新对话")
+                            }
+                            IconButton(
+                                onClick = ::closeDrawer,
+                                modifier = Modifier.size(44.dp).testTag("ai-drawer-close"),
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "关闭侧边栏")
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = drawerSearch,
+                            onValueChange = { drawerSearch = it },
+                            placeholder = { Text("搜索历史对话…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            trailingIcon = if (drawerSearch.isNotEmpty()) ({
+                                IconButton(onClick = { drawerSearch = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "清空", modifier = Modifier.size(16.dp))
+                                }
+                            }) else null,
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("ai-drawer-search"),
+                        )
+
+                        if (drawerLoading) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                        if (drawerError.isNotBlank()) {
+                            Text(drawerError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+
+                        LazyColumn(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (!drawerLoading && drawerItems.isEmpty()) {
+                                item(key = "drawer-empty") {
+                                    Text(
+                                        if (drawerSearch.isBlank()) "暂无历史对话" else "没有匹配的对话",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 16.dp),
+                                    )
+                                }
+                            }
+                            items(drawerItems, key = { it.optString("id") }) { entry ->
+                                val id = entry.optString("id")
+                                val title = entry.optString("title").ifBlank { "未命名对话" }
+                                val updatedAt = entry.optLong("updatedAt")
+                                val active = id == conversationId && id.isNotBlank()
+                                val timeText = if (updatedAt > 0L) {
+                                    DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(updatedAt))
+                                } else ""
+                                Surface(
+                                    color = if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                        .testTag("ai-drawer-item-$id")
+                                        .clickable { selectConversation(id) },
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (timeText.isNotBlank()) {
+                                                Text(
+                                                    timeText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { deletingHistory = entry },
+                                            modifier = Modifier.size(36.dp).testTag("ai-drawer-delete-$id"),
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = "删除",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    closeDrawer()
+                                    open(Route("aiSettings", "AI 模型与 API Key"))
+                                },
+                            ) {
+                                Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("模型设置", style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (drawerItems.isNotEmpty()) {
+                                TextButton(onClick = { confirmClearHistory = true }) {
+                                    Text("清空", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+    }
+
+    deletingHistory?.let { entry ->
+        val id = entry.optString("id")
+        val title = entry.optString("title").ifBlank { "此对话" }
+        FlowConfirm("删除历史对话", "删除「$title」？", { deletingHistory = null }) {
+            scope.launch {
+                runCatching {
+                    model.call("DeleteAIConversation", flowArgs("conversationId" to id))
+                    if (conversationId == id) {
                         conversationId = ""
                         messages.clear()
-                        quoteConsumed = true
-                        pendingQuote = null
-                        sendError = ""
-                    },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai-new-chat"),
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(3.dp))
-                    Text("新对话")
-                }
-
-                TextButton(
-                    onClick = { open(Route("aiHistory", "AI 历史对话")) },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai-history-entry"),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(3.dp))
-                    Text("历史")
+                    }
+                    historyRevision++
                 }
             }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
 
-        if (loadingHistory) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-        }
-        if (sendError.isNotBlank()) {
-            ReadingFailure(sendError, "ai-error")
-        }
-
-        // Conversation area
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth().testTag("ai-messages"),
-            state = listState,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (!configured && messages.isEmpty()) {
-                item(key = "ai-unconfigured") {
-                    AiUnconfiguredCard { open(Route("aiSettings", "AI 模型与 API Key")) }
-                }
-            } else if (messages.isEmpty()) {
-                item(key = "ai-welcome") {
-                    AiWelcomeCard(hasPendingQuote = pendingQuote != null) { prompt ->
-                        sendQuestion(prompt)
-                    }
-                }
-            }
-
-            items(messages, key = { it.id }) { msg ->
-                if (msg.role == "user") {
-                    AiUserBubble(msg, open)
-                } else {
-                    AiAssistantBubble(msg, context, open)
-                }
-            }
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        // Pending floor quote banner (from thread left-swipe)
-        val activeQuote = pendingQuote
-        if (activeQuote != null) {
-            Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.fillMaxWidth().testTag("ai-pending-quote"),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            "引用 #${activeQuote.position} ${activeQuote.author.ifBlank { "匿名" }} · ${activeQuote.threadTitle}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            activeQuote.content.replace("\n", " "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            quoteConsumed = true
-                            pendingQuote = null
-                        },
-                        modifier = Modifier.size(48.dp).testTag("ai-clear-quote"),
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "取消引用")
-                    }
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        }
-
-        // Bottom composer
-        Surface(color = MaterialTheme.colorScheme.surface) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
-                    placeholder = {
-                        Text(
-                            when {
-                                !configured -> "请先配置 API Key"
-                                activeQuote != null -> "针对引用楼层向 AI 提问…"
-                                else -> "问论坛热点、流量、搜帖或站外问题…"
-                            },
-                        )
-                    },
-                    maxLines = 4,
-                    enabled = streamingJob == null,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    modifier = Modifier.weight(1f).testTag("ai-input"),
-                )
-                if (streamingJob != null) {
-                    FilledIconButton(
-                        onClick = {
-                            streamingJob?.cancel()
-                            streamingJob = null
-                        },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        ),
-                        modifier = Modifier.size(48.dp).testTag("ai-stop"),
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "停止生成")
-                    }
-                } else {
-                    FilledIconButton(
-                        onClick = { sendQuestion(inputText) },
-                        enabled = inputText.isNotBlank(),
-                        modifier = Modifier.size(48.dp).testTag("ai-send"),
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "发送")
-                    }
+    if (confirmClearHistory) {
+        FlowConfirm("清空 AI 历史对话", "清空当前账号的所有 AI 历史对话？已保存的 API Key 不受影响。", { confirmClearHistory = false }) {
+            scope.launch {
+                runCatching {
+                    model.call("ClearAIConversations", flowArgs("generation" to epoch))
+                    conversationId = ""
+                    messages.clear()
+                    historyRevision++
                 }
             }
         }
@@ -736,7 +1288,7 @@ private fun AiUnconfiguredCard(onConfigure: () -> Unit) {
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
     ) {
         Column(
             Modifier.padding(20.dp),
@@ -751,7 +1303,7 @@ private fun AiUnconfiguredCard(onConfigure: () -> Unit) {
             }
             Text("AI 问答尚未配置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(
-                "在设置中填写 Kimi、GLM 或 DeepSeek 的 API Key 后，即可查询论坛实时流量、检索帖子、引用楼层提问及联网搜索。",
+                "在设置中填写 Kimi、GLM 或 DeepSeek 的 API Key 后，即可查询论坛实时流量、检索帖子、引用楼层/用户提问及联网搜索。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -767,7 +1319,7 @@ private fun AiUnconfiguredCard(onConfigure: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AiWelcomeCard(hasPendingQuote: Boolean, onPickPrompt: (String) -> Unit) {
+private fun AiWelcomeCard(pendingQuote: FloorQuotePayload?, onPickPrompt: (String) -> Unit) {
     val extendedColors = LocalForumColors.current
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -789,17 +1341,32 @@ private fun AiWelcomeCard(hasPendingQuote: Boolean, onPickPrompt: (String) -> Un
                 Column {
                     Text("北邮人 AI 助手", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text(
-                        if (hasPendingQuote) "已引用帖子楼层，可直接提问或点击下方快捷问题"
-                        else "可查各版面实时流量、搜帖总结或站外联网检索",
+                        when {
+                            pendingQuote?.kind == "user" -> "已引用该用户资料，可直接提问或查其发帖"
+                            pendingQuote != null -> "已引用帖子楼层，可直接提问或结合整帖分析"
+                            else -> "向右滑动呼出历史对话侧边栏"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-            val prompts = if (hasPendingQuote) {
-                listOf("总结一下这层楼的核心观点", "结合这个帖子的其他楼层分析一下", "解释一下里面提到的术语或背景")
-            } else {
-                listOf("今天论坛有什么热门话题？", "目前哪些版面实时流量最高？", "帮我搜一下最近的实习或招聘信息")
+            val prompts = when {
+                pendingQuote?.kind == "user" -> listOf(
+                    "介绍一下这位用户的论坛画像",
+                    "帮我搜一下他最近发过什么帖子",
+                    "分析他的活跃度与等级信息",
+                )
+                pendingQuote != null -> listOf(
+                    "总结一下这层楼的核心观点",
+                    "结合这个帖子的其他楼层分析一下",
+                    "解释一下里面提到的术语或背景",
+                )
+                else -> listOf(
+                    "今天论坛有什么热门话题？",
+                    "目前哪些版面实时流量最高？",
+                    "帮我搜一下最近的实习信息",
+                )
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -832,6 +1399,8 @@ private fun AiUserBubble(msg: AiUiMessage, open: (Route) -> Unit) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val quote = msg.quote
                 if (quote != null) {
+                    val isUserQuote = quote.optString("kind") == "user"
+                    val userId = quote.optString("userId")
                     val board = quote.optString("board")
                     val threadId = quote.optString("threadId")
                     val threadTitle = quote.optString("threadTitle")
@@ -842,14 +1411,23 @@ private fun AiUserBubble(msg: AiUiMessage, open: (Route) -> Unit) {
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                             .let { m ->
-                                if (board.isNotBlank() && threadId.isNotBlank()) {
-                                    m.clickable { open(Route("thread", threadTitle.ifBlank { "主题" }, board = board, id = threadId)) }
-                                } else m
+                                when {
+                                    isUserQuote && userId.isNotBlank() ->
+                                        m.clickable { open(Route("profile", author.ifBlank { userId }, id = userId)) }
+                                    !isUserQuote && board.isNotBlank() && threadId.isNotBlank() ->
+                                        m.clickable { open(Route("thread", threadTitle.ifBlank { "主题" }, board = board, id = threadId)) }
+                                    else -> m
+                                }
                             },
                     ) {
                         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            val titleLine = if (isUserQuote) {
+                                "引用用户：${author.ifBlank { userId }}" + userId.takeIf(String::isNotBlank)?.let { " ($it)" }.orEmpty()
+                            } else {
+                                "引用 #$pos ${author.ifBlank { "匿名" }} · $threadTitle"
+                            }
                             Text(
-                                "引用 #$pos ${author.ifBlank { "匿名" }} · $threadTitle",
+                                titleLine,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary,
