@@ -5,11 +5,13 @@ package application
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/VeinsureLee/BYR-Client/core/forum"
+	"github.com/VeinsureLee/BYR-Client/core/internal/aihttp"
 	"github.com/VeinsureLee/BYR-Client/core/local"
 )
 
@@ -33,6 +35,10 @@ type Options struct {
 	Local        *local.Store
 	Credentials  CredentialStore
 	ForumFactory ForumFactory
+	AISecrets    AISecretStore
+	AIHistory    AIHistoryStore
+	AIHTTPClient *http.Client
+	AIAllowLocal bool
 }
 
 // App coordinates shared forum use cases while keeping the protocol client,
@@ -41,6 +47,11 @@ type App struct {
 	forum        ForumClient
 	local        *local.Store
 	credentials  CredentialStore
+	aiSecrets    AISecretStore
+	aiHistory    AIHistoryStore
+	aiClient     *aihttp.Client
+	aiStructMu   sync.Mutex
+	aiStruct     *cachedStructure
 	mu           sync.RWMutex
 	historyMu    sync.Mutex
 	historyEpoch map[string]uint64
@@ -57,7 +68,14 @@ func New(o Options) (*App, error) {
 	if o.ForumFactory == nil {
 		return nil, errors.New("forum client factory is required")
 	}
-	a := &App{local: o.Local, credentials: o.Credentials, historyEpoch: make(map[string]uint64)}
+	a := &App{
+		local:        o.Local,
+		credentials:  o.Credentials,
+		aiSecrets:    o.AISecrets,
+		aiHistory:    o.AIHistory,
+		aiClient:     aihttp.NewClient(aihttp.ClientOptions{HTTPClient: o.AIHTTPClient, AllowLocal: o.AIAllowLocal}),
+		historyEpoch: make(map[string]uint64),
+	}
 	client, err := o.ForumFactory(a.Token, func() bool { return a.local.Preferences().IPv6 })
 	if err != nil {
 		return nil, err
@@ -67,6 +85,13 @@ func New(o Options) (*App, error) {
 	}
 	a.forum = client
 	return a, nil
+}
+
+func (a *App) aiHTTP() *aihttp.Client {
+	if a.aiClient == nil {
+		a.aiClient = aihttp.NewClient(aihttp.ClientOptions{})
+	}
+	return a.aiClient
 }
 
 // Session returns a copy of the current in-memory credential.

@@ -40,7 +40,7 @@ internal val RootPagerOffset = SemanticsPropertyKey<Float>("RootPagerOffset")
 /** Horizontal travel that counts as a committed swipe, and the edge band a
  *  back/forward swipe must start from when [forumHorizontalSwipe] is edge-only. */
 private val SwipeCommitDistance = 64.dp
-private val SwipeEdgeBand = 44.dp
+internal val DetailEdgeSwipeBand = 36.dp
 private const val HorizontalDominance = 1.25f
 
 /**
@@ -100,7 +100,7 @@ internal fun Modifier.forumHorizontalSwipe(
         pointerInput(entryId, edgeOnly) {
             val slop = viewConfiguration.touchSlop
             val commit = SwipeCommitDistance.toPx()
-            val edge = SwipeEdgeBand.toPx()
+            val edge = DetailEdgeSwipeBand.toPx()
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 var claimed = 0 // -1 left, +1 right, 0 not yet claimed

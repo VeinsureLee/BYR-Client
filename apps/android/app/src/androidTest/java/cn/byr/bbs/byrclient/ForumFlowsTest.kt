@@ -571,7 +571,7 @@ class ForumFlowsTest {
     @Test
     fun searchEmptyResultAndUnconfiguredAiAreVisible() {
         loginFixture()
-        awaitText("AI 搜索尚未配置")
+        awaitText("AI 问答尚未配置")
         device.onNodeWithTag("search-mode-all").performClick()
         device.onNodeWithTag("search-query").performTextReplacement("不存在的主题")
         device.onNodeWithTag("search-submit").performClick()
@@ -1176,6 +1176,46 @@ class ForumFlowsTest {
     private fun tagText(tag: String): String =
         device.onNodeWithTag(tag).fetchSemanticsNode()
             .config[SemanticsProperties.Text].joinToString("") { it.text }
+
+    @Test
+    fun aiSettingsSavesMaskedKeyAndFloorLeftSwipeQuotesIntoAiChat() {
+        loginFixture()
+        device.onNodeWithTag("tab-profile").performClick()
+        awaitTag("profile-settings")
+        clickInPage("profile-settings")
+        awaitTag("settings-ai-config")
+        clickInPage("settings-ai-config")
+        awaitTag("ai-provider-kimi")
+        device.onNodeWithTag("ai-apikey-input").performTextReplacement("sk-fixture-kimi-9999")
+        clickInPage("ai-save-provider")
+        awaitTextContains("sk-f••••9999")
+
+        // Return and open a thread to test floor body left-swipe vs right-edge back.
+        openThread()
+        awaitTag("floor-101", 20_000)
+        device.onNodeWithTag("floor-101").performTouchInput {
+            swipe(
+                start = Offset(width * 0.65f, centerY),
+                end = Offset(width * 0.15f, centerY),
+            )
+        }
+        awaitTag("floor-ask-ai-101", 10_000)
+        device.onNodeWithTag("floor-ask-ai-101").performClick()
+        awaitTag("ai-chat-panel", 15_000)
+        awaitTag("ai-pending-quote", 15_000)
+        awaitTextContains("测试主题")
+
+        // Back from AI chat restores the thread; right-edge left-swipe still exits thread.
+        device.onNodeWithTag("back").performClick()
+        awaitTag("thread-screen", 15_000)
+        device.onNodeWithTag("thread-screen").performTouchInput {
+            swipe(
+                start = Offset(right - 16.dp.toPx(), centerY),
+                end = Offset(left + width * 0.4f, centerY),
+            )
+        }
+        awaitTag("board-screen", 20_000)
+    }
 
     /**
      * Every audio play/pause control on screen, in tree order. The idle bar and

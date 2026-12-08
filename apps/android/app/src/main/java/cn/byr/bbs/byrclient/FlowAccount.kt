@@ -430,8 +430,9 @@ internal fun FlowAccounts(model: ForumViewModel, open: (Route) -> Unit) {
 }
 
 @Composable
-internal fun FlowSettings(model: ForumViewModel) {
+internal fun FlowSettings(model: ForumViewModel, open: (Route) -> Unit = {}) {
     val preferences by model.preferences.collectAsState()
+    val aiSettings by model.aiSettings.collectAsState()
     val epoch by model.sessionEpoch.collectAsState()
     val action = rememberFlowAction()
     val context = LocalContext.current
@@ -440,7 +441,10 @@ internal fun FlowSettings(model: ForumViewModel) {
     var cacheBytes by remember { mutableStateOf<Long?>(null) }
     var logout by remember(epoch) { mutableStateOf(false) }
     var info by remember { mutableStateOf<Pair<String, String>?>(null) }
-    LaunchedEffect(model) { cacheBytes = model.mediaCacheBytes() }
+    LaunchedEffect(model) {
+        cacheBytes = model.mediaCacheBytes()
+        model.refreshAISettings()
+    }
     fun update(name: String, value: Any) {
         action.run {
             model.call("UpdatePreferences", flowArgs(name to value))
@@ -488,6 +492,46 @@ internal fun FlowSettings(model: ForumViewModel) {
                     !action.busy,
                     "settings-font",
                 ) { update("fontScale", it) }
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            val aiConfigured = aiSettings.optBoolean("configured")
+            val activeId = aiSettings.optString("activeProvider")
+            val activeLabel = when (activeId) {
+                "kimi" -> "Kimi"
+                "glm" -> "GLM"
+                "deepseek" -> "DeepSeek"
+                else -> activeId
+            }
+            Row(
+                Modifier.fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .testTag("settings-ai-config")
+                    .clickable { open(Route("aiSettings", "AI 模型与 API Key")) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                AiRobotIcon(tint = MaterialTheme.colorScheme.primary, size = 22.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("AI 模型与 API Key", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        if (aiConfigured) "已配置 · 当前默认 $activeLabel" else "配置 Kimi、GLM、DeepSeek 密钥与联网搜索",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
         Surface(

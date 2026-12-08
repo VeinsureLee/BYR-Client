@@ -20,11 +20,17 @@ import (
 	"github.com/VeinsureLee/BYR-Client/core/forum"
 )
 
-// CredentialStorage reads and atomically replaces the protected credential
-// document. A missing document is represented by empty bytes.
+// CredentialStorage reads and atomically replaces a protected document.
+// A missing document is represented by empty bytes.
 type CredentialStorage interface {
 	Load() ([]byte, error)
 	Save(data []byte) error
+}
+
+// StreamListener receives incremental JSON events for long-running streaming
+// operations such as AI Q&A.
+type StreamListener interface {
+	OnEvent(payload string)
 }
 
 type Bridge struct {
@@ -46,6 +52,12 @@ type request struct {
 // Open configures one application instance with an existing state directory.
 // Restore is a separate operation so the host can report its result.
 func Open(baseURL, stateDir string, storage CredentialStorage) (*Bridge, error) {
+	return OpenWithAI(baseURL, stateDir, storage, nil)
+}
+
+// OpenWithAI configures one application instance with separate protected
+// storage for device-global AI API keys and per-account AI conversation history.
+func OpenWithAI(baseURL, stateDir string, storage CredentialStorage, aiStorage CredentialStorage) (*Bridge, error) {
 	if !filepath.IsAbs(stateDir) {
 		return nil, errors.New("应用目录必须是绝对路径")
 	}
@@ -53,13 +65,23 @@ func Open(baseURL, stateDir string, storage CredentialStorage) (*Bridge, error) 
 	if storage != nil {
 		credentials = &credentialStore{storage: storage}
 	}
+	var aiSecrets application.AISecretStore
+	if aiStorage != nil {
+		aiSecrets = &aiSecretStore{storage: aiStorage}
+	}
 	client, err := fixtureClient(baseURL)
 	if err != nil {
 		return nil, err
 	}
 	app, err := core.Open(context.Background(), core.Options{
-		BaseURL: baseURL, State: fileState{path: filepath.Join(stateDir, "state.json")},
-		HTTPClient: client, Credentials: credentials,
+		BaseURL:      baseURL,
+		State:        fileState{path: filepath.Join(stateDir, "state.json")},
+		HTTPClient:   client,
+		Credentials:  credentials,
+		AISecrets:    aiSecrets,
+		AIHistory:    &fileAIHistoryStore{root: filepath.Join(stateDir, "ai-history")},
+		AIHTTPClient: client,
+		AIAllowLocal: baseURL != "",
 	})
 	if err != nil {
 		return nil, err
@@ -109,6 +131,10 @@ func (b *Bridge) Reserve(id string) bool {
 }
 
 func (b *Bridge) begin(id string) (context.Context, func(), error) {
+	return b.beginWithTimeout(id, 35*time.Second)
+}
+
+func (b *Bridge) beginWithTimeout(id string, timeout time.Duration) (context.Context, func(), error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed || id == "" {
@@ -124,7 +150,7 @@ func (b *Bridge) begin(id string) (context.Context, func(), error) {
 		b.pending[id] = r
 	}
 	r.started = true
-	ctx, cancel := context.WithTimeout(r.context, 35*time.Second)
+	ctx, cancel := context.WithTimeout(r.context, timeout)
 	return ctx, func() {
 		cancel()
 		r.cancel()
@@ -195,6 +221,53 @@ func (b *Bridge) Call(id, operation, payload string) string {
 		return reply(nil, application.ErrStaleSession, isWrite)
 	}
 	return reply(value, err, isWrite)
+}
+
+// StreamCall executes a long-running streaming operation (such as AskAI) with
+// a 5-minute budget and delivers incremental JSON events to listener.
+func (b *Bridge) StreamCall(id, operation, payload string, listener StreamListener) string {
+	ctx, finish, err := b.beginWithTimeout(id, 5*time.Minute)
+	if err != nil {
+		return reply(nil, err, false)
+	}
+	defer finish()
+	if err := ctx.Err(); err != nil {
+		return reply(nil, err, false)
+	}
+	var args arguments
+	if payload != "" {
+		if err := json.Unmarshal([]byte(payload), &args); err != nil {
+			return reply(nil, errInvalidRequest, false)
+		}
+	}
+	session := b.app.SessionInfo()
+	if args.Generation != 0 && args.Generation != session.Generation {
+		return reply(nil, application.ErrStaleSession, false)
+	}
+	switch operation {
+	case "AskAI":
+		conv, askErr := b.app.AskAI(ctx, application.AIAskRequest{
+			ConversationID: args.ConversationID,
+			Question:       args.Question,
+			Provider:       args.Provider,
+			WebSearch:      args.WebSearch,
+			Quote:          args.Quote,
+			Generation:     session.Generation,
+		}, func(ev application.AIEvent) {
+			if listener == nil {
+				return
+			}
+			if raw, mErr := json.Marshal(ev); mErr == nil {
+				listener.OnEvent(string(raw))
+			}
+		})
+		if b.app.SessionInfo().Generation != session.Generation {
+			return reply(nil, application.ErrStaleSession, false)
+		}
+		return reply(conv, askErr, false)
+	default:
+		return reply(nil, errInvalidRequest, false)
+	}
 }
 
 func sessionChange(operation string) bool {

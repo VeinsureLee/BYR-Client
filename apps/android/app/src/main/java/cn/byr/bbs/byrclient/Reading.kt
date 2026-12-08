@@ -614,6 +614,34 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
                     }
                 },
         ) {
+            if (mode == "ai") {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for ((key, label) in listOf("ai" to "AI 问答", "all" to "全站搜索", "user" to "人物搜索")) {
+                            FilterChip(
+                                selected = mode == key,
+                                onClick = { mode = key; lookupError = "" },
+                                modifier = Modifier.testTag("search-mode-$key"),
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        AIChatPanel(
+                            model = model,
+                            epoch = epoch,
+                            open = open,
+                            embedded = true,
+                        )
+                    }
+                }
+            } else {
             // One container scrolls the whole screen: the form rides away as the
             // reader browses results, giving the list the full viewport, and comes
             // back naturally at the top. Row-level padding lives on the rows
@@ -626,7 +654,7 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
                 item(key = "search-form") {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for ((key, label) in listOf("ai" to "AI 搜索", "all" to "全站搜索", "user" to "人物搜索")) {
+                            for ((key, label) in listOf("ai" to "AI 问答", "all" to "全站搜索", "user" to "人物搜索")) {
                                 FilterChip(
                                     selected = mode == key,
                                     onClick = { mode = key; lookupError = "" },
@@ -815,6 +843,7 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
                         }
                     }
                 }
+            }
             }
         }
     }
