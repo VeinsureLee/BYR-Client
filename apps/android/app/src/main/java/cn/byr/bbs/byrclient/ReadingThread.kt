@@ -236,10 +236,20 @@ internal fun ReadingThread(
             val audio = remember(epoch, route.board, route.id) { ReadingAudioSession() }
             DisposableEffect(audio) { onDispose { audio.stop() } }
             val collected = collectOverride ?: thread.optBoolean("collect")
-            var processedAnchor by rememberSaveable(route.board, route.id, epoch) { mutableStateOf(false) }
-            val target = route.target.takeUnless { it.startsWith("board:") }.orEmpty().removePrefix("floor:")
+            var processedAnchor by rememberSaveable(route.board, route.id, route.target, epoch) { mutableStateOf(false) }
+            val rawTarget = route.target.takeUnless { it.startsWith("board:") }.orEmpty()
+            val targetFloorId = when {
+                rawTarget.startsWith("floor:") -> rawTarget.removePrefix("floor:").substringBefore("&pos=")
+                rawTarget.startsWith("pos:") -> ""
+                else -> rawTarget
+            }
+            val targetPosition = when {
+                rawTarget.startsWith("pos:") -> rawTarget.removePrefix("pos:").toIntOrNull()
+                rawTarget.contains("&pos=") -> rawTarget.substringAfter("&pos=").toIntOrNull()
+                else -> null
+            }
             LaunchedEffect(firstPage, refreshOnSuccess, floors.size) {
-                val replaced = firstPage != null && firstPage !== previousFirstPage
+                val replaced = firstPage !== previousFirstPage
                 if (replaced) {
                     // A refresh answered with new data, so the local reaction
                     // and collection overrides of the old response expired.
@@ -256,8 +266,11 @@ internal fun ReadingThread(
                         list.scrollToItem(0)
                         refreshOnSuccess = false
                     }
-                    !processedAnchor && target.isNotEmpty() -> {
-                        val index = visibleFloors.indexOfFirst { it.second.readingText("id") == target }
+                    !processedAnchor && (targetFloorId.isNotEmpty() || targetPosition != null) -> {
+                        val index = visibleFloors.indexOfFirst { (idx, art) ->
+                            (targetFloorId.isNotEmpty() && art.readingText("id") == targetFloorId) ||
+                                (targetPosition != null && art.optInt("position", idx + 1) == targetPosition)
+                        }
                         // The target floor may live on a page not loaded yet;
                         // wait for it instead of giving up on the first page.
                         if (index >= 0) {
@@ -427,7 +440,8 @@ internal fun ReadingThread(
                         current, index, replyTarget, model, paragraphs[contentKey], { paragraphs[contentKey] = it },
                         canManage, pendingAction.isEmpty(),
                         owner = thread.readingObject("user").readingText("id"),
-                        anchored = id == target,
+                        anchored = (targetFloorId.isNotEmpty() && id == targetFloorId) ||
+                            (targetPosition != null && current.optInt("position", index + 1) == targetPosition),
                         open = open,
                         reply = { open(Route("compose", title, board, id, "floor")) },
                         edit = { open(Route("compose", title, board, id, "edit")) },
@@ -451,6 +465,7 @@ internal fun ReadingThread(
                             swipedFloorKey = null
                             val position = current.optInt("position", index + 1)
                             val quote = FloorQuotePayload(
+                                userId = authoredBy,
                                 board = board,
                                 boardTitle = boardTitle,
                                 threadId = route.id,

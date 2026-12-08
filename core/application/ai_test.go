@@ -477,3 +477,42 @@ func TestAskAIKimiNativeWebSearchAndCancellation(t *testing.T) {
 		t.Fatalf("expected ErrStaleSession, got %v", err)
 	}
 }
+
+func TestExtractMarkdownCitationsIncludesFloorsUsersAndBoards(t *testing.T) {
+	text := "综合 [#2](byr://thread/JobInfo/9001#floor=9002&pos=2) 和 [bob](byr://user/bob) 以及 [求职版](byr://board/JobInfo)，忽略 [匿名](byr://user/IWhisper123)。"
+	var got []AICitation
+	extractMarkdownCitations(text, func(b, id string) string {
+		return "https://bbs.byr.cn/#!article/" + b + "/" + id
+	}, func(c AICitation) {
+		got = append(got, c)
+	})
+	var sawFloor, sawUser, sawBoard, sawAnon bool
+	for _, c := range got {
+		switch {
+		case c.Kind == "floor" && c.Board == "JobInfo" && c.ThreadID == "9001" && c.FloorID == "9002" && c.Position == 2:
+			sawFloor = true
+		case c.Kind == "user" && c.UserID == "bob":
+			sawUser = true
+		case c.Kind == "board" && c.Board == "JobInfo":
+			sawBoard = true
+		case c.Kind == "user" && strings.HasPrefix(c.UserID, "IWhisper"):
+			sawAnon = true
+		}
+	}
+	if !sawFloor || !sawUser || !sawBoard || sawAnon {
+		t.Fatalf("unexpected extracted citations (floor=%v user=%v board=%v anon=%v): %+v", sawFloor, sawUser, sawBoard, sawAnon, got)
+	}
+
+	floorMsg := formatQuotedUserMessage("总结一下", &AIQuote{
+		Board:    "JobInfo",
+		ThreadID: "9001",
+		FloorID:  "9002",
+		Position: 2,
+		UserID:   "bob",
+		Author:   "Bob",
+		Content:  "请问招大三吗",
+	})
+	if !strings.Contains(floorMsg, "byr://thread/JobInfo/9001#floor=9002&pos=2") || !strings.Contains(floorMsg, "byr://user/bob") {
+		t.Fatalf("expected floor and user deep-links in quoted prompt, got:\n%s", floorMsg)
+	}
+}

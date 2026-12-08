@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,7 +30,11 @@ func buildAISystemPrompt(now time.Time, webSearchOn bool, nativeWebSearch bool) 
    - 问「查某话题/实习/征友/某关键词」优先用 forum_search_articles 定位帖子，必要时再用 forum_get_thread 或 forum_search_threads 阅读正文。
    - 若用户引用了帖子中的某个楼层提问，请优先围绕该引用楼层直接解答；若用户要求结合上下文或分析整帖，再调用 forum_get_thread 读取该帖其他楼层。
    - 若用户引用了某位论坛用户的资料提问，请围绕该用户信息解答；若用户想了解该用户的发帖情况，可调用 forum_search_articles(author=用户ID) 或 forum_get_user 查询。
-   - 引用具体论坛帖子时，请在回答中保留可点击的 Markdown 链接格式：[帖子标题](byr://thread/版面英文名/帖子ID)（例如 [实习分享](byr://thread/JobInfo/12345)），方便用户一键打开原帖。
+   - 引用论坛实体时，请务必使用可点击的 Markdown 链接格式，方便用户一键跳转：
+     * 帖子：[帖子标题](byr://thread/版面英文名/帖子ID)（例如 [实习分享](byr://thread/JobInfo/12345)）
+     * 具体楼层：[#楼层号](byr://thread/版面英文名/帖子ID#pos=楼层号) 或 [3楼](byr://thread/JobInfo/12345#pos=3)（若工具提供了 floorId 可写 #floor=楼层ID&pos=楼层号）；每次引用或点评帖子里的某一楼时都必须加上该楼层链接
+     * 论坛用户（非匿名 IWhisper* 用户）：[用户名](byr://user/用户ID)（例如 [zhangsan](byr://user/zhangsan)）；每次提及有明确 ID 的楼主、回复者或被引用人物时都必须加上用户链接
+     * 版面：[版面名](byr://board/版面英文名)
 `)
 	if webSearchOn {
 		if nativeWebSearch {
@@ -42,6 +47,31 @@ func buildAISystemPrompt(now time.Time, webSearchOn bool, nativeWebSearch bool) 
 	}
 	sb.WriteString("4. 回答应条理清晰、简明直接、使用中文。")
 	return sb.String()
+}
+
+func isLinkableUserID(uid string) bool {
+	uid = strings.TrimSpace(uid)
+	return uid != "" && !strings.HasPrefix(uid, "IWhisper") && !strings.ContainsAny(uid, " /?#")
+}
+
+func formatFloorDeepLink(board, threadID, floorID string, position int) string {
+	board = strings.TrimSpace(board)
+	threadID = strings.TrimSpace(threadID)
+	if board == "" || threadID == "" {
+		return ""
+	}
+	base := fmt.Sprintf("byr://thread/%s/%s", board, threadID)
+	floorID = strings.TrimSpace(floorID)
+	switch {
+	case floorID != "" && position >= 0:
+		return fmt.Sprintf("%s#floor=%s&pos=%d", base, floorID, position)
+	case floorID != "":
+		return fmt.Sprintf("%s#floor=%s", base, floorID)
+	case position >= 0:
+		return fmt.Sprintf("%s#pos=%d", base, position)
+	default:
+		return base
+	}
 }
 
 func formatQuotedUserMessage(question string, quote *AIQuote) string {
@@ -59,6 +89,9 @@ func formatQuotedUserMessage(question string, quote *AIQuote) string {
 			fmt.Fprintf(&sb, "用户 ID：%s\n", uid)
 		} else if label != "" {
 			fmt.Fprintf(&sb, "用户：%s\n", label)
+		}
+		if isLinkableUserID(uid) {
+			fmt.Fprintf(&sb, "用户链接：byr://user/%s\n", uid)
 		}
 		if content := strings.TrimSpace(quote.Content); content != "" {
 			fmt.Fprintf(&sb, "资料信息：\n%s\n", limitRunes(content, 2400))
@@ -83,7 +116,13 @@ func formatQuotedUserMessage(question string, quote *AIQuote) string {
 		if quote.Author != "" {
 			fmt.Fprintf(&sb, " | 作者：%s", quote.Author)
 		}
+		if isLinkableUserID(quote.UserID) {
+			fmt.Fprintf(&sb, " (ID: %s, 用户链接: byr://user/%s)", quote.UserID, quote.UserID)
+		}
 		sb.WriteByte('\n')
+	}
+	if floorLink := formatFloorDeepLink(quote.Board, quote.ThreadID, quote.FloorID, quote.Position); floorLink != "" {
+		fmt.Fprintf(&sb, "楼层链接：%s\n", floorLink)
 	}
 	if quote.ThreadURL != "" {
 		fmt.Fprintf(&sb, "帖子地址：%s\n", quote.ThreadURL)
@@ -230,22 +269,46 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 	citations := make([]AICitation, 0, 8)
 	citeSeen := make(map[string]bool)
 	addCitation := func(c AICitation) {
-		key := c.Kind + "\x00" + c.URL + "\x00" + c.Board + "\x00" + c.ThreadID
-		if key == "\x00\x00\x00" || citeSeen[key] {
+		key := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%s",
+			c.Kind, c.URL, c.Board, c.ThreadID, c.FloorID, c.Position, c.UserID)
+		if strings.Trim(key, "\x000") == "" || citeSeen[key] {
 			return
 		}
 		citeSeen[key] = true
 		citations = append(citations, c)
 	}
-	if quoteCopy != nil && !strings.EqualFold(strings.TrimSpace(quoteCopy.Kind), "user") && quoteCopy.Board != "" && quoteCopy.ThreadID != "" {
-		addCitation(AICitation{
-			Kind:     "thread",
-			Title:    firstNonEmpty(quoteCopy.ThreadTitle, "引用原帖"),
-			URL:      quoteCopy.ThreadURL,
-			Board:    quoteCopy.Board,
-			ThreadID: quoteCopy.ThreadID,
-			Subtitle: fmt.Sprintf("%s · #%d", quoteCopy.Board, quoteCopy.Position),
-		})
+	if quoteCopy != nil {
+		if strings.EqualFold(strings.TrimSpace(quoteCopy.Kind), "user") {
+			if isLinkableUserID(quoteCopy.UserID) {
+				addCitation(AICitation{
+					Kind:     "user",
+					Title:    firstNonEmpty(quoteCopy.Author, quoteCopy.UserID),
+					URL:      "byr://user/" + strings.TrimSpace(quoteCopy.UserID),
+					UserID:   strings.TrimSpace(quoteCopy.UserID),
+					Subtitle: "ID " + strings.TrimSpace(quoteCopy.UserID),
+				})
+			}
+		} else if quoteCopy.Board != "" && quoteCopy.ThreadID != "" {
+			addCitation(AICitation{
+				Kind:     "floor",
+				Title:    fmt.Sprintf("#%d %s", quoteCopy.Position, firstNonEmpty(quoteCopy.ThreadTitle, "引用楼层")),
+				URL:      formatFloorDeepLink(quoteCopy.Board, quoteCopy.ThreadID, quoteCopy.FloorID, quoteCopy.Position),
+				Board:    quoteCopy.Board,
+				ThreadID: quoteCopy.ThreadID,
+				FloorID:  quoteCopy.FloorID,
+				Position: quoteCopy.Position,
+				Subtitle: fmt.Sprintf("%s · #%d", quoteCopy.Board, quoteCopy.Position),
+			})
+			if isLinkableUserID(quoteCopy.UserID) {
+				addCitation(AICitation{
+					Kind:     "user",
+					Title:    firstNonEmpty(quoteCopy.Author, quoteCopy.UserID),
+					URL:      "byr://user/" + strings.TrimSpace(quoteCopy.UserID),
+					UserID:   strings.TrimSpace(quoteCopy.UserID),
+					Subtitle: fmt.Sprintf("#%d 作者", quoteCopy.Position),
+				})
+			}
+		}
 	}
 
 	var answerBuilder strings.Builder
@@ -436,19 +499,65 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 
 var (
 	reMarkdownLink = regexp.MustCompile(`\[([^\]]+)\]\(([^)\s]+)\)`)
-	reBYRThreadURL = regexp.MustCompile(`(?i)(?:byr://thread/|bbs\.byr\.cn/(?:#!)?article/)([^/\s?#]+)/(\d+)`)
+	reBYRThreadURL = regexp.MustCompile(`(?i)^(?:byr://thread/|https?://bbs\.byr\.cn/(?:#!)?article/)([^/\s?#]+)/(\d+)(?:#([^\s)]+))?`)
+	reBYRUserURL   = regexp.MustCompile(`(?i)^(?:byr://user/|https?://bbs\.byr\.cn/(?:#!)?user/query/)([^/\s?#]+)`)
+	reBYRBoardURL  = regexp.MustCompile(`(?i)^(?:byr://board/|https?://bbs\.byr\.cn/(?:#!)?board/)([^/\s?#]+)`)
 )
 
+func parseFloorFragment(fragment string) (floorID string, pos int, hasFloor bool) {
+	if fragment == "" {
+		return "", 0, false
+	}
+	pos = -1
+	for _, part := range strings.Split(fragment, "&") {
+		kv := strings.SplitN(part, "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(kv[0]))
+		v := strings.TrimSpace(kv[1])
+		switch k {
+		case "floor", "id":
+			if v != "" {
+				floorID = v
+				hasFloor = true
+			}
+		case "pos", "position":
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				pos = n
+				hasFloor = true
+			}
+		}
+	}
+	if pos < 0 {
+		pos = 0
+	}
+	return floorID, pos, hasFloor
+}
+
 func extractMarkdownCitations(text string, threadURL func(board, id string) string, add func(AICitation)) {
-	matches := reMarkdownLink.FindAllStringSubmatch(text, 24)
+	matches := reMarkdownLink.FindAllStringSubmatch(text, 32)
 	for _, m := range matches {
 		label := strings.TrimSpace(m[1])
 		target := strings.TrimSpace(m[2])
 		if target == "" {
 			continue
 		}
-		if tm := reBYRThreadURL.FindStringSubmatch(target); len(tm) == 3 {
-			board, id := tm[1], tm[2]
+		if tm := reBYRThreadURL.FindStringSubmatch(target); len(tm) == 4 {
+			board, id, frag := tm[1], tm[2], tm[3]
+			if floorID, pos, hasFloor := parseFloorFragment(frag); hasFloor {
+				add(AICitation{
+					Kind:     "floor",
+					Title:    firstNonEmpty(label, fmt.Sprintf("%s #%d", board, pos)),
+					URL:      formatFloorDeepLink(board, id, floorID, pos),
+					Board:    board,
+					ThreadID: id,
+					FloorID:  floorID,
+					Position: pos,
+					Subtitle: fmt.Sprintf("%s · #%d", board, pos),
+				})
+				continue
+			}
 			add(AICitation{
 				Kind:     "thread",
 				Title:    firstNonEmpty(label, board+"/"+id),
@@ -456,6 +565,27 @@ func extractMarkdownCitations(text string, threadURL func(board, id string) stri
 				Board:    board,
 				ThreadID: id,
 				Subtitle: board,
+			})
+			continue
+		}
+		if um := reBYRUserURL.FindStringSubmatch(target); len(um) == 2 && isLinkableUserID(um[1]) {
+			uid := strings.TrimSpace(um[1])
+			add(AICitation{
+				Kind:     "user",
+				Title:    firstNonEmpty(label, uid),
+				URL:      "byr://user/" + uid,
+				UserID:   uid,
+				Subtitle: "ID " + uid,
+			})
+			continue
+		}
+		if bm := reBYRBoardURL.FindStringSubmatch(target); len(bm) == 2 {
+			board := strings.TrimSpace(bm[1])
+			add(AICitation{
+				Kind:  "board",
+				Title: firstNonEmpty(label, board),
+				URL:   "byr://board/" + board,
+				Board: board,
 			})
 			continue
 		}

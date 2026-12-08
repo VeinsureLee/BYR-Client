@@ -675,8 +675,8 @@ func formatTrafficReport(title string, sections []sectionTrafficSummary, boards 
 	citations := make([]AICitation, 0, min(limit, 5))
 	for i := 0; i < limit; i++ {
 		brd := sorted[i]
-		fmt.Fprintf(&sb, "%d. %s (%s): 在线 %d | 今日 %d | 主题 %d | 文章 %d\n",
-			i+1, boardDisplayName(brd), brd.Name, brd.UserOnlineCount, brd.PostTodayCount, brd.PostThreadsCount, brd.PostAllCount)
+		fmt.Fprintf(&sb, "%d. %s (%s, 链接:byr://board/%s): 在线 %d | 今日 %d | 主题 %d | 文章 %d\n",
+			i+1, boardDisplayName(brd), brd.Name, brd.Name, brd.UserOnlineCount, brd.PostTodayCount, brd.PostThreadsCount, brd.PostAllCount)
 		if i < 5 {
 			citations = append(citations, AICitation{
 				Kind:     "board",
@@ -995,9 +995,9 @@ func (a *App) toolGetThread(ctx context.Context, generation uint64, rawArgs stri
 	}
 	threadURL := a.forum.ThreadURL(canonicalBoard, id)
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "主题：%s\n版面：%s (%s) | 帖子ID：%s | 链接：%s\n作者：%s | 回复数：%d | 共 %d 页\n\n",
-		first.Title, first.BoardDescription, canonicalBoard, id, threadURL,
-		first.Author.DisplayName(), first.ReplyCount, max(1, int(first.Pagination.TotalPages)))
+	fmt.Fprintf(&sb, "主题：%s\n版面：%s (%s, 链接:byr://board/%s) | 帖子ID：%s | 帖子链接：byr://thread/%s/%s | 网页链接：%s\n作者：%s | 回复数：%d | 共 %d 页\n\n",
+		first.Title, first.BoardDescription, canonicalBoard, canonicalBoard, id, canonicalBoard, id, threadURL,
+		formatAuthorWithLink(first.Author), first.ReplyCount, max(1, int(first.Pagination.TotalPages)))
 	const maxFloorChars = 900
 	const maxTotalChars = 9000
 	for i, floor := range allFloors {
@@ -1007,8 +1007,9 @@ func (a *App) toolGetThread(ctx context.Context, generation uint64, rawArgs stri
 		}
 		plain := cleanArticlePlainText(floor)
 		plain = limitRunes(plain, maxFloorChars)
-		fmt.Fprintf(&sb, "[#%d | 楼层ID:%s | 作者:%s | 时间:%s | 赞:%d 踩:%d]\n%s\n\n",
-			floor.Position, floor.ID, floor.Author.DisplayName(), formatEpoch(string(floor.PostTime)),
+		floorLink := formatFloorDeepLink(canonicalBoard, id, string(floor.ID), int(floor.Position))
+		fmt.Fprintf(&sb, "[#%d | 楼层链接:%s | 作者:%s | 时间:%s | 赞:%d 踩:%d]\n%s\n\n",
+			floor.Position, floorLink, formatAuthorWithLink(floor.Author), formatEpoch(string(floor.PostTime)),
 			floor.LikeSum, floor.VotedownSum, plain)
 	}
 	return toolOutcome{
@@ -1096,7 +1097,7 @@ func (a *App) toolSearchThreads(ctx context.Context, generation uint64, rawArgs 
 			ThreadID: tid,
 			Subtitle: fmt.Sprintf("%s · %s", board, f.art.Author.DisplayName()),
 		})
-		fmt.Fprintf(&sb, "=== 《%s》 [%s/%s] 链接：%s ===\n", title, board, tid, threadURL)
+		fmt.Fprintf(&sb, "=== 《%s》 [%s/%s] 帖子链接:byr://thread/%s/%s | 网页:%s ===\n", title, board, tid, board, tid, threadURL)
 		if f.err != nil {
 			fmt.Fprintf(&sb, "（正文抓取失败：%v）\n\n", f.err)
 			continue
@@ -1104,7 +1105,8 @@ func (a *App) toolSearchThreads(ctx context.Context, generation uint64, rawArgs 
 		limitFloors := min(len(f.thread.Articles), 6)
 		for idx := 0; idx < limitFloors; idx++ {
 			fl := f.thread.Articles[idx]
-			fmt.Fprintf(&sb, "  #%d %s：%s\n", fl.Position, fl.Author.DisplayName(), limitRunes(cleanArticlePlainText(fl), 380))
+			floorLink := formatFloorDeepLink(board, tid, string(fl.ID), int(fl.Position))
+			fmt.Fprintf(&sb, "  #%d (%s) %s：%s\n", fl.Position, floorLink, formatAuthorWithLink(fl.Author), limitRunes(cleanArticlePlainText(fl), 380))
 		}
 		sb.WriteByte('\n')
 	}
@@ -1135,10 +1137,23 @@ func (a *App) toolGetUser(ctx context.Context, rawArgs string) toolOutcome {
 	if bool(u.IsOnline) {
 		online = "在线"
 	}
-	text := fmt.Sprintf("用户：%s (ID: %s)\n状态：%s | 等级：%s | 生命力：%s\n发帖数：%d | 积分：%d | 关注：%d | 粉丝：%d\n性别：%s | 星座：%s",
-		u.DisplayName(), u.ID, online, u.Level, u.Life,
+	userLinkLine := ""
+	var cites []AICitation
+	userID := strings.TrimSpace(string(u.ID))
+	if isLinkableUserID(userID) {
+		userLinkLine = fmt.Sprintf(" | 用户链接：byr://user/%s", userID)
+		cites = append(cites, AICitation{
+			Kind:     "user",
+			Title:    firstNonEmpty(u.DisplayName(), userID),
+			URL:      "byr://user/" + userID,
+			UserID:   userID,
+			Subtitle: fmt.Sprintf("ID %s · %s", userID, online),
+		})
+	}
+	text := fmt.Sprintf("用户：%s (ID: %s%s)\n状态：%s | 等级：%s | 生命力：%s\n发帖数：%d | 积分：%d | 关注：%d | 粉丝：%d\n性别：%s | 星座：%s",
+		u.DisplayName(), u.ID, userLinkLine, online, u.Level, u.Life,
 		u.PostCount, u.Score, u.FollowNum, u.FansNum, u.Gender, u.Astro)
-	return toolOutcome{Content: text, Summary: "已查询用户 " + uid}
+	return toolOutcome{Content: text, Summary: "已查询用户 " + uid, Citations: cites}
 }
 
 func (a *App) toolWebSearch(ctx context.Context, rawArgs string) toolOutcome {
@@ -1249,8 +1264,8 @@ func (a *App) formatArticleSummaries(header string, articles []forum.Article, fa
 		if board != "" && tid != "" {
 			url = a.forum.ThreadURL(board, tid)
 		}
-		fmt.Fprintf(&sb, "%d. 《%s》 | 版面:%s | ID:%s | 作者:%s | 回复:%d | 时间:%s | 链接:%s\n",
-			i+1, art.Title, board, tid, art.Author.DisplayName(), art.ReplyCount, formatEpoch(string(art.PostTime)), url)
+		fmt.Fprintf(&sb, "%d. 《%s》 | 版面:%s | ID:%s | 作者:%s | 回复:%d | 时间:%s | 帖子链接:byr://thread/%s/%s | 网页:%s\n",
+			i+1, art.Title, board, tid, formatAuthorWithLink(art.Author), art.ReplyCount, formatEpoch(string(art.PostTime)), board, tid, url)
 		if i < 8 && board != "" && tid != "" {
 			cites = append(cites, AICitation{
 				Kind:     "thread",
@@ -1267,6 +1282,18 @@ func (a *App) formatArticleSummaries(header string, articles []forum.Article, fa
 		Summary:   fmt.Sprintf("返回 %d 条帖子", limit),
 		Citations: cites,
 	}
+}
+
+func formatAuthorWithLink(u forum.User) string {
+	name := strings.TrimSpace(u.DisplayName())
+	uid := strings.TrimSpace(string(u.ID))
+	if isLinkableUserID(uid) {
+		if name != "" && name != uid {
+			return fmt.Sprintf("%s (ID:%s, byr://user/%s)", name, uid, uid)
+		}
+		return fmt.Sprintf("%s (byr://user/%s)", uid, uid)
+	}
+	return firstNonEmpty(name, uid, "匿名")
 }
 
 func threadIDOf(art forum.Article) string {

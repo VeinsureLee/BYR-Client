@@ -90,13 +90,16 @@ type AIQuote struct {
 	ThreadURL   string `json:"threadUrl,omitempty"`
 }
 
-// AICitation links an AI response to a forum thread, board, or external web page.
+// AICitation links an AI response to a forum thread, floor, user, board, or external web page.
 type AICitation struct {
-	Kind     string `json:"kind"` // "thread" | "board" | "web"
+	Kind     string `json:"kind"` // "thread" | "floor" | "user" | "board" | "web"
 	Title    string `json:"title"`
 	URL      string `json:"url"`
 	Board    string `json:"board,omitempty"`
 	ThreadID string `json:"threadId,omitempty"`
+	FloorID  string `json:"floorId,omitempty"`
+	Position int    `json:"position,omitempty"`
+	UserID   string `json:"userId,omitempty"`
 	Subtitle string `json:"subtitle,omitempty"`
 }
 

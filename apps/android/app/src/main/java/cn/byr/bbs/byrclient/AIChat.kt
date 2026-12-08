@@ -5,8 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +95,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -104,17 +109,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withLink
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -210,25 +207,111 @@ internal fun SwipeToAskAiBox(
     val density = LocalDensity.current
     val revealPx = with(density) { SwipeAskAiRevealWidth.toPx() }
     val edgePx = with(density) { (DetailEdgeSwipeBand - horizontalEdgeInset).coerceAtLeast(0.dp).toPx() }
-    val offset = remember(itemKey) { Animatable(0f) }
+    // Synchronous float state read only in draw/graphicsLayer -> zero recomposition and zero
+    // coroutine-scheduling lag while dragging.
+    val dragOffset = remember(itemKey) { mutableFloatStateOf(if (isOpen) -revealPx else 0f) }
+    var settleJob by remember(itemKey) { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val currentOpen = rememberUpdatedState(isOpen)
     val currentOnOpenChange = rememberUpdatedState(onOpenChange)
     val extendedColors = LocalForumColors.current
 
-    LaunchedEffect(isOpen, revealPx) {
-        val target = if (isOpen) -revealPx else 0f
-        if (offset.value != target) {
-            offset.animateTo(target, tween(180, easing = FastOutSlowInEasing))
+    fun animateOffsetTo(target: Float, durationMs: Int = 180) {
+        settleJob?.cancel()
+        val from = dragOffset.floatValue
+        if (abs(from - target) < 0.5f) {
+            dragOffset.floatValue = target
+            return
+        }
+        settleJob = scope.launch {
+            animate(
+                initialValue = from,
+                targetValue = target,
+                animationSpec = tween(durationMs, easing = FastOutSlowInEasing),
+            ) { value, _ ->
+                dragOffset.floatValue = value
+            }
         }
     }
 
-    Box(modifier.fillMaxWidth().clip(shape).clipToBounds()) {
+    LaunchedEffect(isOpen, revealPx) {
+        val target = if (isOpen) -revealPx else 0f
+        if (abs(dragOffset.floatValue - target) >= 0.5f) {
+            animateOffsetTo(target)
+        }
+    }
+
+    // pointerInput sits on the STATIONARY outer Box rather than the translated child,
+    // preventing the graphicsLayer translationX coordinate feedback loop that caused jitter.
+    Box(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clipToBounds()
+            .pointerInput(itemKey, revealPx, edgePx) {
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val wasOpen = currentOpen.value
+                    if (!wasOpen && (down.position.x >= size.width - edgePx || down.position.x <= edgePx)) {
+                        return@awaitEachGesture
+                    }
+                    val pressedOnAction = wasOpen && down.position.x >= size.width - revealPx
+                    var claimed = false
+                    var last = down.position
+                    var travelX = 0f
+                    var travelY = 0f
+                    var claimX = 0f
+                    var startOffset = dragOffset.floatValue
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        if (event.changes.size != 1) break
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (claimed) change.consume()
+                            break
+                        }
+                        if (!claimed && change.isConsumed) break
+                        val delta = change.position - last
+                        last = change.position
+                        travelX += delta.x
+                        travelY += delta.y
+                        if (!claimed) {
+                            if (abs(travelX) > slop || abs(travelY) > slop) {
+                                val horizontal = abs(travelX) > abs(travelY) * 1.25f
+                                val validDirection = if (wasOpen) travelX != 0f else travelX < 0f
+                                if (!horizontal || !validDirection) break
+                                claimed = true
+                                settleJob?.cancel()
+                                startOffset = dragOffset.floatValue
+                                claimX = travelX
+                            }
+                        }
+                        if (claimed) {
+                            change.consume()
+                            dragOffset.floatValue = (startOffset + (travelX - claimX)).coerceIn(-revealPx, 0f)
+                        }
+                    }
+                    if (claimed) {
+                        val cur = dragOffset.floatValue
+                        val shouldOpen = if (wasOpen) {
+                            cur <= -revealPx * 0.65f
+                        } else {
+                            cur <= -revealPx * 0.38f
+                        }
+                        currentOnOpenChange.value(shouldOpen)
+                        animateOffsetTo(if (shouldOpen) -revealPx else 0f)
+                    } else if (wasOpen && !pressedOnAction && abs(travelX) <= slop && abs(travelY) <= slop) {
+                        currentOnOpenChange.value(false)
+                        animateOffsetTo(0f, 160)
+                    }
+                }
+            },
+    ) {
         Box(
             Modifier.matchParentSize(),
             contentAlignment = Alignment.CenterEnd,
         ) {
-            val clickableNow = offset.value < -revealPx * 0.25f || isOpen
             Column(
                 modifier = Modifier
                     .width(SwipeAskAiRevealWidth)
@@ -239,7 +322,7 @@ internal fun SwipeToAskAiBox(
                         contentDescription = "问 AI"
                     }
                     .testTag(askTag)
-                    .clickable(enabled = clickableNow, onClick = onAskAi)
+                    .clickable(enabled = isOpen, onClick = onAskAi)
                     .padding(horizontal = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
@@ -259,59 +342,7 @@ internal fun SwipeToAskAiBox(
         Box(
             Modifier
                 .fillMaxWidth()
-                .graphicsLayer { translationX = offset.value }
-                .pointerInput(itemKey, revealPx, edgePx) {
-                    val slop = viewConfiguration.touchSlop
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val wasOpen = currentOpen.value
-                        if (!wasOpen && (down.position.x >= size.width - edgePx || down.position.x <= edgePx)) {
-                            return@awaitEachGesture
-                        }
-                        var claimed = false
-                        var last = down.position
-                        var travelX = 0f
-                        var travelY = 0f
-                        val startOffset = offset.value
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Main)
-                            if (event.changes.size != 1) break
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            if (!claimed && change.isConsumed) break
-                            val delta = change.position - last
-                            last = change.position
-                            travelX += delta.x
-                            travelY += delta.y
-                            if (!claimed) {
-                                if (abs(travelX) > slop || abs(travelY) > slop) {
-                                    val horizontal = abs(travelX) > abs(travelY) * 1.25f
-                                    val validDirection = if (wasOpen) travelX != 0f else travelX < 0f
-                                    if (!horizontal || !validDirection) break
-                                    claimed = true
-                                }
-                            }
-                            if (claimed) {
-                                change.consume()
-                                val next = (startOffset + travelX).coerceIn(-revealPx, 0f)
-                                scope.launch { offset.snapTo(next) }
-                            }
-                        }
-                        if (claimed) {
-                            val shouldOpen = if (wasOpen) {
-                                offset.value <= -revealPx * 0.65f
-                            } else {
-                                offset.value <= -revealPx * 0.40f
-                            }
-                            currentOnOpenChange.value(shouldOpen)
-                            val target = if (shouldOpen) -revealPx else 0f
-                            scope.launch { offset.animateTo(target, tween(180, easing = FastOutSlowInEasing)) }
-                        } else if (wasOpen && abs(travelX) <= slop && abs(travelY) <= slop) {
-                            currentOnOpenChange.value(false)
-                            scope.launch { offset.animateTo(0f, tween(160, easing = FastOutSlowInEasing)) }
-                        }
-                    }
-                },
+                .graphicsLayer { translationX = dragOffset.floatValue },
         ) {
             content()
         }
@@ -326,34 +357,6 @@ internal fun openExternalBrowser(context: Context, rawUrl: String) {
     }
     runCatching { context.startActivity(intent) }.onFailure {
         Toast.makeText(context, "未找到可用的浏览器应用", Toast.LENGTH_SHORT).show()
-    }
-}
-
-internal fun parseForumThreadTarget(url: String): Pair<String, String>? {
-    val trimmed = url.trim()
-    val byrPrefix = Regex("(?i)^byr://thread/([^/?#]+)/(\\d+)")
-    byrPrefix.find(trimmed)?.let { return it.groupValues[1] to it.groupValues[2] }
-    val webForum = Regex("(?i)bbs\\.byr\\.cn/(?:#!)?article/([^/?#]+)/(\\d+)")
-    webForum.find(trimmed)?.let { return it.groupValues[1] to it.groupValues[2] }
-    return null
-}
-
-internal fun openAiCitation(citation: JSONObject, context: Context, open: (Route) -> Unit) {
-    val kind = citation.optString("kind")
-    val title = citation.optString("title")
-    val board = citation.optString("board")
-    val threadId = citation.optString("threadId")
-    val url = citation.optString("url")
-    when {
-        kind == "thread" && board.isNotBlank() && threadId.isNotBlank() ->
-            open(Route("thread", title.ifBlank { "主题" }, board = board, id = threadId))
-        kind == "board" && board.isNotBlank() ->
-            open(Route("board", title.ifBlank { board }, board = board))
-        url.isNotBlank() -> {
-            val thread = parseForumThreadTarget(url)
-            if (thread != null) open(Route("thread", title.ifBlank { "主题" }, board = thread.first, id = thread.second))
-            else openExternalBrowser(context, url)
-        }
     }
 }
 
@@ -473,7 +476,8 @@ internal fun AIChatPanel(
 
     // ChatGPT-style left slide-out history drawer state.
     val drawerWidthPx = with(density) { HistoryDrawerWidth.toPx() }
-    val drawerProgress = remember(epoch) { Animatable(0f) }
+    val drawerProgress = remember(epoch) { mutableFloatStateOf(0f) }
+    var drawerAnimJob by remember(epoch) { mutableStateOf<Job?>(null) }
     var drawerOpen by remember(epoch) { mutableStateOf(false) }
     var historyRevision by remember(epoch) { mutableIntStateOf(0) }
     var drawerSearch by remember(epoch) { mutableStateOf("") }
@@ -483,17 +487,31 @@ internal fun AIChatPanel(
     var deletingHistory by remember(epoch) { mutableStateOf<JSONObject?>(null) }
     var confirmClearHistory by remember(epoch) { mutableStateOf(false) }
 
+    fun animateDrawerTo(target: Float, durationMs: Int) {
+        drawerAnimJob?.cancel()
+        val from = drawerProgress.floatValue
+        if (abs(from - target) < 0.005f) {
+            drawerProgress.floatValue = target
+            return
+        }
+        drawerAnimJob = scope.launch {
+            animate(from, target, animationSpec = tween(durationMs, easing = FastOutSlowInEasing)) { value, _ ->
+                drawerProgress.floatValue = value
+            }
+        }
+    }
+
     fun openDrawer() {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         drawerOpen = true
         historyRevision++
-        scope.launch { drawerProgress.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) }
+        animateDrawerTo(1f, 200)
     }
 
     fun closeDrawer() {
         drawerOpen = false
-        scope.launch { drawerProgress.animateTo(0f, tween(180, easing = FastOutSlowInEasing)) }
+        animateDrawerTo(0f, 180)
     }
 
     BackHandler(enabled = drawerOpen) {
@@ -528,6 +546,30 @@ internal fun AIChatPanel(
     }
 
     val listState = rememberLazyListState()
+    // Auto-follow bottom during generation ONLY while the user is neither touching
+    // the list nor scrolled up away from the bottom.
+    var autoFollowBottom by remember(epoch, initialConversationId, initialQuoteId) { mutableStateOf(true) }
+    var userTouchingList by remember { mutableStateOf(false) }
+    val followScrollConnection = remember(listState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0.5f) {
+                    autoFollowBottom = false
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput &&
+                    (consumed.y < -0.5f || available.y < -0.5f) &&
+                    !listState.canScrollForward
+                ) {
+                    autoFollowBottom = true
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     fun startNewChat() {
         streamingJob?.cancel()
@@ -537,6 +579,7 @@ internal fun AIChatPanel(
         quoteConsumed = true
         pendingQuote = null
         sendError = ""
+        autoFollowBottom = true
         if (drawerOpen) closeDrawer()
     }
 
@@ -547,6 +590,7 @@ internal fun AIChatPanel(
         quoteConsumed = true
         pendingQuote = null
         sendError = ""
+        autoFollowBottom = true
         if (id != conversationId) {
             messages.clear()
             conversationId = id
@@ -575,10 +619,19 @@ internal fun AIChatPanel(
         }
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length) {
-        if (messages.isNotEmpty()) {
-            // Item 0 is the scrollable header; messages start after it.
-            runCatching { listState.scrollToItem(messages.size) }
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty() && autoFollowBottom && !listState.isScrollInProgress) {
+            val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(messages.size)
+            runCatching { listState.scrollToItem(lastIdx) }
+        }
+    }
+
+    val lastStreamingLen = messages.lastOrNull()?.takeIf { it.streaming }?.content?.length ?: 0
+    val lastStreamingTools = messages.lastOrNull()?.takeIf { it.streaming }?.tools?.size ?: 0
+    LaunchedEffect(streamingJob != null, lastStreamingLen, lastStreamingTools) {
+        if (streamingJob != null && autoFollowBottom && !userTouchingList && !listState.isScrollInProgress && listState.canScrollForward) {
+            val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            runCatching { listState.scrollToItem(lastIdx) }
         }
     }
 
@@ -592,6 +645,7 @@ internal fun AIChatPanel(
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         sendError = ""
+        autoFollowBottom = true
         val quoteSnapshot = pendingQuote
         if (quoteSnapshot != null) quoteConsumed = true
         pendingQuote = null
@@ -745,12 +799,16 @@ internal fun AIChatPanel(
             var last = down.position
             var travelX = 0f
             var travelY = 0f
-            val start = drawerProgress.value
+            var claimX = 0f
+            var start = drawerProgress.floatValue
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Main)
                 if (event.changes.size != 1) break
                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                if (!change.pressed) break
+                if (!change.pressed) {
+                    if (claimed) change.consume()
+                    break
+                }
                 if (!claimed && change.isConsumed) break
                 val delta = change.position - last
                 last = change.position
@@ -762,16 +820,18 @@ internal fun AIChatPanel(
                         val validDir = if (wasOpen) travelX < 0f else travelX > 0f
                         if (!horizontal || !validDir) break
                         claimed = true
+                        drawerAnimJob?.cancel()
+                        start = drawerProgress.floatValue
+                        claimX = travelX
                     }
                 }
                 if (claimed) {
                     change.consume()
-                    val next = (start + travelX / drawerWidthPx).coerceIn(0f, 1f)
-                    scope.launch { drawerProgress.snapTo(next) }
+                    drawerProgress.floatValue = (start + (travelX - claimX) / drawerWidthPx).coerceIn(0f, 1f)
                 }
             }
             if (claimed) {
-                val openNow = if (wasOpen) drawerProgress.value > 0.65f else drawerProgress.value > 0.28f
+                val openNow = if (wasOpen) drawerProgress.floatValue > 0.65f else drawerProgress.floatValue > 0.28f
                 if (openNow) openDrawer() else closeDrawer()
             }
         }
@@ -788,66 +848,124 @@ internal fun AIChatPanel(
 
             // Everything above the composer (mode chips, history/new actions, welcome, messages)
             // lives inside one LazyColumn so headers scroll away smoothly with the conversation.
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth().testTag("ai-messages"),
-                state = listState,
-                contentPadding = PaddingValues(bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                item(key = "ai-scroll-header") {
-                    Column(Modifier.fillMaxWidth()) {
-                        if (scrollableHeader != null) {
-                            scrollableHeader(::openDrawer, ::startNewChat)
-                        } else {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                TextButton(
-                                    onClick = ::openDrawer,
-                                    modifier = Modifier.defaultMinSize(minHeight = 44.dp).testTag("ai-history-entry"),
-                                ) {
-                                    Icon(Icons.Default.Menu, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("历史对话")
-                                }
-                                TextButton(
-                                    onClick = ::startNewChat,
-                                    modifier = Modifier.defaultMinSize(minHeight = 44.dp).testTag("ai-new-chat"),
-                                ) {
-                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("新对话")
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                userTouchingList = true
+                                try {
+                                    do {
+                                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                    } while (ev.changes.any { it.pressed })
+                                } finally {
+                                    userTouchingList = false
                                 }
                             }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
+                        .nestedScroll(followScrollConnection)
+                        .testTag("ai-messages"),
+                    state = listState,
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    item(key = "ai-scroll-header") {
+                        Column(Modifier.fillMaxWidth()) {
+                            if (scrollableHeader != null) {
+                                scrollableHeader(::openDrawer, ::startNewChat)
+                            } else {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    TextButton(
+                                        onClick = ::openDrawer,
+                                        modifier = Modifier.defaultMinSize(minHeight = 44.dp).testTag("ai-history-entry"),
+                                    ) {
+                                        Icon(Icons.Default.Menu, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("历史对话")
+                                    }
+                                    TextButton(
+                                        onClick = ::startNewChat,
+                                        modifier = Modifier.defaultMinSize(minHeight = 44.dp).testTag("ai-new-chat"),
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("新对话")
+                                    }
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                        }
+                    }
+
+                    if (!configured && messages.isEmpty()) {
+                        item(key = "ai-unconfigured") {
+                            Box(Modifier.padding(horizontal = 12.dp)) {
+                                AiUnconfiguredCard { open(Route("aiSettings", "AI 模型与 API Key")) }
+                            }
+                        }
+                    } else if (messages.isEmpty()) {
+                        item(key = "ai-welcome") {
+                            Box(Modifier.padding(horizontal = 12.dp)) {
+                                AiWelcomeCard(pendingQuote = pendingQuote) { prompt ->
+                                    sendQuestion(prompt)
+                                }
+                            }
+                        }
+                    }
+
+                    itemsIndexed(messages, key = { _, m -> m.id }) { index, msg ->
+                        Box(Modifier.padding(horizontal = 12.dp)) {
+                            if (msg.role == "user") {
+                                AiUserBubble(msg, open)
+                            } else {
+                                val prevQuote = messages.getOrNull(index - 1)
+                                    ?.takeIf { it.role == "user" }
+                                    ?.quote
+                                val linkContext = remember(prevQuote, msg.citations) {
+                                    buildAiLinkContext(prevQuote, msg.citations)
+                                }
+                                AiAssistantBubble(msg, linkContext, context, open)
+                            }
+                        }
+                    }
+
+                    item(key = "ai-bottom-anchor") {
+                        Spacer(Modifier.height(1.dp))
                     }
                 }
 
-                if (!configured && messages.isEmpty()) {
-                    item(key = "ai-unconfigured") {
-                        Box(Modifier.padding(horizontal = 12.dp)) {
-                            AiUnconfiguredCard { open(Route("aiSettings", "AI 模型与 API Key")) }
-                        }
-                    }
-                } else if (messages.isEmpty()) {
-                    item(key = "ai-welcome") {
-                        Box(Modifier.padding(horizontal = 12.dp)) {
-                            AiWelcomeCard(pendingQuote = pendingQuote) { prompt ->
-                                sendQuestion(prompt)
-                            }
-                        }
-                    }
-                }
-
-                items(messages, key = { it.id }) { msg ->
-                    Box(Modifier.padding(horizontal = 12.dp)) {
-                        if (msg.role == "user") {
-                            AiUserBubble(msg, open)
-                        } else {
-                            AiAssistantBubble(msg, context, open)
+                if (!autoFollowBottom && listState.canScrollForward && messages.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 14.dp, bottom = 10.dp)
+                            .testTag("ai-scroll-bottom")
+                            .clickable {
+                                autoFollowBottom = true
+                                scope.launch {
+                                    val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                    runCatching { listState.animateScrollToItem(lastIdx) }
+                                }
+                            },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text("回到底部", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -1085,7 +1203,7 @@ internal fun AIChatPanel(
         }
 
         // ChatGPT-style slide-out History Drawer overlay
-        val progress = drawerProgress.value
+        val progress = drawerProgress.floatValue
         if (progress > 0.005f || drawerOpen) {
             Box(
                 Modifier
@@ -1403,6 +1521,7 @@ private fun AiUserBubble(msg: AiUiMessage, open: (Route) -> Unit) {
                     val userId = quote.optString("userId")
                     val board = quote.optString("board")
                     val threadId = quote.optString("threadId")
+                    val floorId = quote.optString("floorId")
                     val threadTitle = quote.optString("threadTitle")
                     val pos = quote.optInt("position", 0)
                     val author = quote.optString("author")
@@ -1412,10 +1531,19 @@ private fun AiUserBubble(msg: AiUiMessage, open: (Route) -> Unit) {
                         modifier = Modifier.fillMaxWidth()
                             .let { m ->
                                 when {
-                                    isUserQuote && userId.isNotBlank() ->
+                                    isUserQuote && userId.isNotBlank() && !userId.startsWith("IWhisper") ->
                                         m.clickable { open(Route("profile", author.ifBlank { userId }, id = userId)) }
                                     !isUserQuote && board.isNotBlank() && threadId.isNotBlank() ->
-                                        m.clickable { open(Route("thread", threadTitle.ifBlank { "主题" }, board = board, id = threadId)) }
+                                        m.clickable {
+                                            open(
+                                                ParsedThreadTarget(
+                                                    board = board,
+                                                    threadId = threadId,
+                                                    floorId = floorId,
+                                                    position = pos.takeIf { it >= 0 },
+                                                ).toRoute(threadTitle.ifBlank { "主题" }),
+                                            )
+                                        }
                                     else -> m
                                 }
                             },
@@ -1452,9 +1580,56 @@ private fun AiUserBubble(msg: AiUiMessage, open: (Route) -> Unit) {
     }
 }
 
+private fun buildAiLinkContext(quote: JSONObject?, citations: List<JSONObject>): AiLinkContext {
+    var defaultThread: Pair<String, String>? = null
+    val users = LinkedHashMap<String, String>()
+    if (quote != null) {
+        val isUser = quote.optString("kind") == "user"
+        val uid = quote.optString("userId").trim()
+        val author = quote.optString("author").trim()
+        if (uid.isNotBlank() && !uid.startsWith("IWhisper")) {
+            users[uid] = uid
+            if (author.isNotBlank() && author != uid) users[author] = uid
+        }
+        if (!isUser) {
+            val board = quote.optString("board").trim()
+            val tid = quote.optString("threadId").trim()
+            if (board.isNotBlank() && tid.isNotBlank()) {
+                defaultThread = board to tid
+            }
+        }
+    }
+    val citedThreads = LinkedHashSet<Pair<String, String>>()
+    citations.forEach { cite ->
+        val kind = cite.optString("kind")
+        val board = cite.optString("board").trim()
+        val tid = cite.optString("threadId").trim()
+        if ((kind == "thread" || kind == "floor") && board.isNotBlank() && tid.isNotBlank()) {
+            citedThreads.add(board to tid)
+        }
+        if (kind == "user") {
+            val uid = cite.optString("userId").trim().ifBlank { parseForumUserTarget(cite.optString("url")).orEmpty() }
+            val title = cite.optString("title").trim()
+            if (uid.isNotBlank() && !uid.startsWith("IWhisper")) {
+                users[uid] = uid
+                if (title.isNotBlank() && title != uid) users[title] = uid
+            }
+        }
+    }
+    if (defaultThread == null && citedThreads.size == 1) {
+        defaultThread = citedThreads.first()
+    }
+    return AiLinkContext(defaultThread = defaultThread, knownUsers = users)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AiAssistantBubble(msg: AiUiMessage, context: Context, open: (Route) -> Unit) {
+private fun AiAssistantBubble(
+    msg: AiUiMessage,
+    linkContext: AiLinkContext,
+    context: Context,
+    open: (Route) -> Unit,
+) {
     var expandTools by remember(msg.id) { mutableStateOf(false) }
     val extendedColors = LocalForumColors.current
 
@@ -1520,8 +1695,12 @@ private fun AiAssistantBubble(msg: AiUiMessage, context: Context, open: (Route) 
             }
 
             if (msg.content.isNotBlank()) {
-                SelectionContainer {
-                    AiMarkdownText(msg.content, context, open)
+                if (msg.streaming) {
+                    AiMarkdownContent(msg.content, context, open, linkContext)
+                } else {
+                    SelectionContainer {
+                        AiMarkdownContent(msg.content, context, open, linkContext)
+                    }
                 }
             } else if (msg.streaming) {
                 Row(
@@ -1560,10 +1739,12 @@ private fun AiAssistantBubble(msg: AiUiMessage, context: Context, open: (Route) 
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    msg.citations.take(8).forEach { cite ->
+                    msg.citations.take(10).forEach { cite ->
                         val kind = cite.optString("kind")
                         val badge = when (kind) {
+                            "floor" -> "楼层"
                             "thread" -> "帖子"
+                            "user" -> "用户"
                             "board" -> "版面"
                             else -> "网页"
                         }
@@ -1599,83 +1780,6 @@ private fun AiAssistantBubble(msg: AiUiMessage, context: Context, open: (Route) 
                 }
             }
         }
-    }
-}
-
-private val MarkdownTokenRegex = Regex(
-    """\[([^\]]+)]\(([^)\s]+)\)|\*\*([^*]+)\*\*|`([^`]+)`|(https?://[^\s<>"')\]）]+)""",
-)
-
-@Composable
-private fun AiMarkdownText(text: String, context: Context, open: (Route) -> Unit) {
-    val linkColor = MaterialTheme.colorScheme.primary
-    val codeBg = LocalForumColors.current.subtleSurface
-    val linkStyle = TextLinkStyles(
-        style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline, fontWeight = FontWeight.Medium),
-    )
-    val annotated = remember(text, linkColor, codeBg) {
-        buildAnnotatedString {
-            val lines = text.lines()
-            lines.forEachIndexed { lineIdx, rawLine ->
-                if (lineIdx > 0) append('\n')
-                var line = rawLine
-                val headingMatch = Regex("^(#{1,4})\\s+(.*)$").find(line)
-                if (headingMatch != null) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                        appendMarkdownInline(headingMatch.groupValues[2], linkStyle, codeBg, context, open)
-                    }
-                } else {
-                    if (line.startsWith("- ") || line.startsWith("* ")) {
-                        append("• ")
-                        line = line.substring(2)
-                    }
-                    appendMarkdownInline(line, linkStyle, codeBg, context, open)
-                }
-            }
-        }
-    }
-    Text(annotated, style = MaterialTheme.typography.bodyLarge)
-}
-
-private fun androidx.compose.ui.text.AnnotatedString.Builder.appendMarkdownInline(
-    line: String,
-    linkStyle: TextLinkStyles,
-    codeBg: Color,
-    context: Context,
-    open: (Route) -> Unit,
-) {
-    var cursor = 0
-    for (match in MarkdownTokenRegex.findAll(line)) {
-        if (match.range.first > cursor) {
-            append(line.substring(cursor, match.range.first))
-        }
-        val mdLabel = match.groupValues[1]
-        val mdUrl = match.groupValues[2]
-        val bold = match.groupValues[3]
-        val code = match.groupValues[4]
-        val bareUrl = match.groupValues[5]
-        when {
-            mdLabel.isNotEmpty() && mdUrl.isNotEmpty() -> {
-                withLink(LinkAnnotation.Clickable("ai-link", linkStyle) {
-                    val thread = parseForumThreadTarget(mdUrl)
-                    if (thread != null) open(Route("thread", mdLabel, board = thread.first, id = thread.second))
-                    else openExternalBrowser(context, mdUrl)
-                }) { append(mdLabel) }
-            }
-            bold.isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(bold) }
-            code.isNotEmpty() -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg)) { append(" $code ") }
-            bareUrl.isNotEmpty() -> {
-                withLink(LinkAnnotation.Clickable("ai-url", linkStyle) {
-                    val thread = parseForumThreadTarget(bareUrl)
-                    if (thread != null) open(Route("thread", "主题", board = thread.first, id = thread.second))
-                    else openExternalBrowser(context, bareUrl)
-                }) { append(bareUrl) }
-            }
-        }
-        cursor = match.range.last + 1
-    }
-    if (cursor < line.length) {
-        append(line.substring(cursor))
     }
 }
 
