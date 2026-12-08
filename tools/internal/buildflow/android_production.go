@@ -141,8 +141,8 @@ func copyAndroidAPK(source, destination string) error {
 }
 
 const (
-	defaultAndroidVersion     = "0.6.3"
-	defaultAndroidVersionCode = 60300
+	defaultAndroidVersion     = "0.6.4"
+	defaultAndroidVersionCode = 60400
 )
 
 func androidReleaseVersion() (string, int, error) {

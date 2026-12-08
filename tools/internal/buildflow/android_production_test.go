@@ -11,11 +11,11 @@ import (
 
 func TestComposeProductionBuildPackagesStableAPK(t *testing.T) {
 	root := fixture(t)
-	t.Setenv("BYR_ANDROID_VERSION", "0.6.3")
-	t.Setenv("BYR_ANDROID_VERSION_CODE", "60300")
+	t.Setenv("BYR_ANDROID_VERSION", "0.6.4")
+	t.Setenv("BYR_ANDROID_VERSION_CODE", "60400")
 	engine := Engine{Root: root, Run: func(ctx context.Context, directory string, env map[string]string, name string, args ...string) error {
 		if directory != filepath.Join(root, "apps", "android") ||
-			env["BYR_ANDROID_VERSION_CODE"] != "60300" || args[len(args)-1] != ":app:assembleForumDebug" {
+			env["BYR_ANDROID_VERSION_CODE"] != "60400" || args[len(args)-1] != ":app:assembleForumDebug" {
 			t.Fatalf("unexpected Android build: %s %s %v", name, directory, args)
 		}
 		artifact := filepath.Join(root, "build", "android", "gradle", "app", "outputs", "apk", "forum", "debug", "app-forum-debug.apk")
@@ -57,7 +57,7 @@ func TestComposeProductionBuildPackagesStableAPK(t *testing.T) {
 	if manifest["production"] != true || manifest["deviceTested"] != false || manifest["framework"] != "kotlin-compose" {
 		t.Fatalf("unexpected manifest: %s", data)
 	}
-	if manifest["version"] != "0.6.3" || manifest["versionCode"] != float64(60300) {
+	if manifest["version"] != "0.6.4" || manifest["versionCode"] != float64(60400) {
 		t.Fatalf("manifest version drifted from the app: %s", data)
 	}
 	apk := filepath.Join(output, "BYR-Client-android-arm64.apk")

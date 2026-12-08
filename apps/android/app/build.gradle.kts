@@ -20,8 +20,8 @@ android {
         applicationId = "cn.byr.bbs.byrclient"
         minSdk = 24
         targetSdk = 36
-        versionName = providers.environmentVariable("BYR_ANDROID_VERSION").orElse("0.6.3").get()
-        versionCode = providers.environmentVariable("BYR_ANDROID_VERSION_CODE").orElse("60300").get().toInt()
+        versionName = providers.environmentVariable("BYR_ANDROID_VERSION").orElse("0.6.4").get()
+        versionCode = providers.environmentVariable("BYR_ANDROID_VERSION_CODE").orElse("60400").get().toInt()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
