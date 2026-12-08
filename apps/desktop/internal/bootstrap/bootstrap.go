@@ -11,10 +11,15 @@ import (
 
 // Config supplies real platform adapters at the application composition root.
 type Config struct {
-	BaseURL     string
-	HTTPClient  *http.Client
-	Storage     local.Backend
-	Credentials application.CredentialStore
+	BaseURL      string
+	HTTPClient   *http.Client
+	Storage      local.Backend
+	Credentials  application.CredentialStore
+	AISecrets    application.AISecretStore
+	AIHistory    application.AIHistoryStore
+	AIMemory     application.AIMemoryStore
+	AIHTTPClient *http.Client
+	AIAllowLocal bool
 }
 
 type Services struct {
@@ -25,7 +30,15 @@ type Services struct {
 // calls start explicitly after window creation, so tests can construct it offline.
 func New(config Config) (Services, error) {
 	app, err := core.Open(context.Background(), core.Options{
-		BaseURL: config.BaseURL, HTTPClient: config.HTTPClient, State: config.Storage, Credentials: config.Credentials,
+		BaseURL:      config.BaseURL,
+		HTTPClient:   config.HTTPClient,
+		State:        config.Storage,
+		Credentials:  config.Credentials,
+		AISecrets:    config.AISecrets,
+		AIHistory:    config.AIHistory,
+		AIMemory:     config.AIMemory,
+		AIHTTPClient: config.AIHTTPClient,
+		AIAllowLocal: config.AIAllowLocal,
 	})
 	if err != nil {
 		return Services{}, err

@@ -33,7 +33,7 @@ func pageWidthLimit(page Page) float32 {
 	switch page {
 	case "login":
 		return loginMax
-	case "compose", "mail-compose", "settings", "accounts":
+	case "compose", "mail-compose", "settings", "ai-settings", "ai-memory", "accounts":
 		return formMax
 	case "thread":
 		return readingMax
@@ -48,7 +48,7 @@ func navigationGroup(page Page) Page {
 		return "home"
 	case "contacts", "chat", "mailbox", "mail", "mail-compose", "refers":
 		return "contacts"
-	case "user", "self", "history", "blacklist", "accounts", "settings":
+	case "user", "self", "history", "blacklist", "accounts", "settings", "ai-settings", "ai-memory":
 		return "self"
 	}
 	return page
@@ -253,6 +253,10 @@ func (a *App) breadcrumb() string {
 		return "我的收藏"
 	case "search":
 		return "搜索论坛"
+	case "ai-settings":
+		return "AI 模型设置"
+	case "ai-memory":
+		return "AI 记忆与偏好"
 	default:
 		return "我的社区"
 	}

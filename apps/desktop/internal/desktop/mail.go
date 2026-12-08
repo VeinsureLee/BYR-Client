@@ -195,9 +195,16 @@ func (a *App) chatView(c *ui.Context) {
 						who = "我"
 						background = accentSurface(c)
 					}
-					ui.Row(c).FillWidth().Children(func() {
+					peerUser := m.Author
+					if peerUser.ID == "" {
+						peerUser.ID = forum.Scalar(a.route.Name)
+					}
+					selfUser := forum.User{ID: forum.Scalar(a.Core.SessionInfo().Username)}
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
 						if message.Mine {
 							ui.Spacer(c)
+						} else {
+							a.avatar(c, peerUser, 34)
 						}
 						ui.Column(c.Key(m.Box+string(m.Index))).MaxWidth(700).Padding(12, 14).Gap(6).
 							Background(background).Border(1, c.Theme().Border).Radius(12).Children(func() {
@@ -212,7 +219,9 @@ func (a *App) chatView(c *ui.Context) {
 							}
 							a.chatMessageBody(c, m.Box+string(m.Index), m)
 						})
-						if !message.Mine {
+						if message.Mine {
+							a.avatar(c, selfUser, 34)
+						} else {
 							ui.Spacer(c)
 						}
 					})
@@ -284,22 +293,25 @@ func (a *App) mailboxView(c *ui.Context) {
 				}
 				ui.Column(c.Key("mail-"+string(m.Index))).FillWidth().Padding(12, 14).Gap(5).
 					Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(12).Children(func() {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						textLink(c, title, func() {
-							a.navigate(Route{Page: "mail", Name: a.route.Name, ID: string(m.Index)}, true)
-						}, a.busy)
+					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+						a.avatar(c, m.Author, 32)
+						ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+							textLink(c, title, func() {
+								a.navigate(Route{Page: "mail", Name: a.route.Name, ID: string(m.Index)}, true)
+							}, a.busy)
+							meta := []string{}
+							if m.Author.DisplayName() != "" {
+								meta = append(meta, m.Author.DisplayName())
+							}
+							if t := formatTime(m.PostTime); t != "" {
+								meta = append(meta, t)
+							}
+							if len(meta) > 0 {
+								ui.Text(c, strings.Join(meta, " · ")).FontSize(12).TextColor(c.Theme().TextMuted)
+							}
+						})
 						ui.Icon(c, icons["next"]).Size(15, 15).TextColor(c.Theme().TextMuted).Shrink(0)
 					})
-					meta := []string{}
-					if m.Author.DisplayName() != "" {
-						meta = append(meta, m.Author.DisplayName())
-					}
-					if t := formatTime(m.PostTime); t != "" {
-						meta = append(meta, t)
-					}
-					if len(meta) > 0 {
-						ui.Text(c, strings.Join(meta, " · ")).FontSize(12).TextColor(c.Theme().TextMuted)
-					}
 				})
 			}
 		})
@@ -312,11 +324,17 @@ func (a *App) mailView(c *ui.Context) {
 	ui.Column(c).FillWidth().Padding(14).Gap(9).
 		Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(14).Children(func() {
 		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+			a.avatar(c, m.Author, 36)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 				ui.Text(c, m.Title).FontSize(18).Bold().MaxLines(2)
 				ui.Text(c, m.Author.DisplayName()+" · "+formatTime(m.PostTime)).
 					FontSize(12).TextColor(c.Theme().TextMuted)
 			})
+			if !m.Author.Anonymous() && m.Author.ID != "" {
+				a.action(c, "私信对话", "message", quiet, func() {
+					a.navigate(Route{Page: "chat", Name: string(m.Author.ID)}, true)
+				})
+			}
 			a.action(c, "回复站内信", "reply", filled, func() {
 				a.navigate(Route{Page: "mail-compose", Name: string(m.Author.ID), Sub: r.Name, ID: r.ID}, true)
 			})
@@ -394,35 +412,40 @@ func (a *App) refersView(c *ui.Context) {
 				}
 				ui.Column(c.Key("refer-"+string(v.Index))).FillWidth().Padding(12, 14).Gap(5).
 					Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(12).Children(func() {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						textLink(c, title, func() {
-							kind := a.route.Name
-							a.run("读取提醒", func(ctx context.Context) (func(), error) {
-								_, err := a.Core.MarkReferRead(ctx, kind, string(v.Index))
-								return func() {
-									id := v.GroupID
-									if id == "" {
-										id = v.ID
-									}
-									a.navigate(Route{Page: "thread", Name: v.Board, ID: string(id), Sub: string(v.ID), Number: max(1, (int(v.Pos)-1)/50+1)}, true)
-								}, err
-							})
-						}, a.busy)
+					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+						if !v.Author.Anonymous() && v.Author.ID != "" {
+							a.avatar(c, v.Author, 32)
+						}
+						ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+							textLink(c, title, func() {
+								kind := a.route.Name
+								a.run("读取提醒", func(ctx context.Context) (func(), error) {
+									_, err := a.Core.MarkReferRead(ctx, kind, string(v.Index))
+									return func() {
+										id := v.GroupID
+										if id == "" {
+											id = v.ID
+										}
+										a.navigate(Route{Page: "thread", Name: v.Board, ID: string(id), Sub: string(v.ID), Number: max(1, (int(v.Pos)-1)/50+1)}, true)
+									}, err
+								})
+							}, a.busy)
+							meta := []string{}
+							if v.Author.DisplayName() != "" {
+								meta = append(meta, v.Author.DisplayName())
+							}
+							if v.Board != "" {
+								meta = append(meta, v.Board)
+							}
+							if t := formatTime(v.Time); t != "" {
+								meta = append(meta, t)
+							}
+							if len(meta) > 0 {
+								ui.Text(c, strings.Join(meta, " · ")).FontSize(12).TextColor(c.Theme().TextMuted)
+							}
+						})
 						ui.Icon(c, icons["next"]).Size(15, 15).TextColor(c.Theme().TextMuted).Shrink(0)
 					})
-					meta := []string{}
-					if v.Author.DisplayName() != "" {
-						meta = append(meta, v.Author.DisplayName())
-					}
-					if v.Board != "" {
-						meta = append(meta, v.Board)
-					}
-					if t := formatTime(v.Time); t != "" {
-						meta = append(meta, t)
-					}
-					if len(meta) > 0 {
-						ui.Text(c, strings.Join(meta, " · ")).FontSize(12).TextColor(c.Theme().TextMuted)
-					}
 				})
 			}
 		})

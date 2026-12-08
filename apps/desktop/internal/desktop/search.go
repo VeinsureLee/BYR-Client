@@ -153,6 +153,8 @@ func (a *App) retrySearch() {
 // scroll position stay intact while the request waits or fails.
 func (a *App) refreshSearch() {
 	if a.searchMode == "ai" {
+		a.refreshAISettingsAsync()
+		a.refreshAIHistoryAsync()
 		return
 	}
 	if a.searchMode == "user" || !a.searchHasRun || a.searchSubmittedQuery == "" {
@@ -244,12 +246,13 @@ func (a *App) searchView(c *ui.Context) {
 		a.searchModeTab(c, "all", "全站搜索")
 		a.searchModeTab(c, "user", "人物")
 	})
+	if a.searchMode == "ai" {
+		a.aiSearchWorkspace(c)
+		return
+	}
 	user := a.searchMode == "user"
 	placeholder, submitLabel := "标题关键词", "开始全站搜索"
-	switch a.searchMode {
-	case "ai":
-		placeholder, submitLabel = "描述你想找的内容", "开始 AI 搜索"
-	case "user":
+	if user {
 		placeholder, submitLabel = "用户名或论坛 ID", "查找人物"
 	}
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
@@ -260,10 +263,6 @@ func (a *App) searchView(c *ui.Context) {
 		}
 		a.action(c, submitLabel, "search", filled, a.loadSearch)
 	})
-	if a.searchMode == "ai" {
-		emptyState(c, "search", "AI 搜索尚未配置", "此入口已保留，接入后可用自然语言描述检索内容。")
-		return
-	}
 	if !a.searchHasRun {
 		if a.busy {
 			emptyState(c, "search", "正在搜索…", "请稍候，搜索结果会显示在这里。")
