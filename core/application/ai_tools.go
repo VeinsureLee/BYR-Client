@@ -136,6 +136,30 @@ func forumToolDefs(includeClientWebSearch, includeWebFetch bool) []aihttp.ToolDe
 				"required": []string{"uid"},
 			},
 		},
+		{
+			Name:        "forum_get_collections",
+			Description: "查询或按关键词搜索当前登录用户自己收藏的帖子列表（收藏文章）。当用户问「我收藏过什么帖子」「找一下我收藏的某某文章」时调用。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"keyword":     map[string]any{"type": "string", "description": "可选，按标题、版面或作者过滤收藏帖"},
+					"page":        map[string]any{"type": "integer", "description": "起始页码，默认 1"},
+					"max_pages":   map[string]any{"type": "integer", "description": "最多拉取页数（带关键词搜索时默认 3，上限 5）"},
+					"max_results": map[string]any{"type": "integer", "description": "最多返回条数，默认 25，上限 50"},
+				},
+			},
+		},
+		{
+			Name:        "forum_get_reading_history",
+			Description: "查询或按关键词搜索当前登录用户本地的阅读历史记录（最近看过的帖子）。当用户问「我最近看过什么帖」「历史记录里那篇某某帖」时调用。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"keyword": map[string]any{"type": "string", "description": "可选，按标题或版面关键词过滤阅读历史"},
+					"limit":   map[string]any{"type": "integer", "description": "最多返回条数，默认 30，上限 100"},
+				},
+			},
+		},
 	}
 	if includeClientWebSearch {
 		defs = append(defs, aihttp.ToolDef{
@@ -228,6 +252,16 @@ func toolCallLabel(name, rawArgs string) string {
 			return "查询用户：" + u
 		}
 		return "查询用户资料"
+	case "forum_get_collections":
+		if kw := str("keyword"); kw != "" {
+			return "搜索我的收藏：「" + kw + "」"
+		}
+		return "查看我的收藏帖"
+	case "forum_get_reading_history":
+		if kw := str("keyword"); kw != "" {
+			return "搜索阅读历史：「" + kw + "」"
+		}
+		return "查看我的阅读历史"
 	case "web_search":
 		if q := str("query"); q != "" {
 			return "联网搜索：「" + q + "」"
@@ -247,7 +281,7 @@ type toolOutcome struct {
 	Err       error
 }
 
-func (a *App) executeAITool(ctx context.Context, generation uint64, name, rawArgs string) toolOutcome {
+func (a *App) executeAITool(ctx context.Context, account string, generation uint64, name, rawArgs string) toolOutcome {
 	switch name {
 	case "forum_get_structure":
 		return a.toolGetStructure(ctx, generation, rawArgs)
@@ -265,6 +299,10 @@ func (a *App) executeAITool(ctx context.Context, generation uint64, name, rawArg
 		return a.toolSearchThreads(ctx, generation, rawArgs)
 	case "forum_get_user":
 		return a.toolGetUser(ctx, rawArgs)
+	case "forum_get_collections":
+		return a.toolGetCollections(ctx, rawArgs)
+	case "forum_get_reading_history":
+		return a.toolGetReadingHistory(account, rawArgs)
 	case "web_search":
 		return a.toolWebSearch(ctx, rawArgs)
 	case "web_fetch_url":
@@ -1154,6 +1192,200 @@ func (a *App) toolGetUser(ctx context.Context, rawArgs string) toolOutcome {
 		u.DisplayName(), u.ID, userLinkLine, online, u.Level, u.Life,
 		u.PostCount, u.Score, u.FollowNum, u.FansNum, u.Gender, u.Astro)
 	return toolOutcome{Content: text, Summary: "已查询用户 " + uid, Citations: cites}
+}
+
+func (a *App) toolGetCollections(ctx context.Context, rawArgs string) toolOutcome {
+	var args struct {
+		Keyword    string `json:"keyword"`
+		Page       int    `json:"page"`
+		MaxPages   int    `json:"max_pages"`
+		MaxResults int    `json:"max_results"`
+	}
+	_ = json.Unmarshal([]byte(rawArgs), &args)
+	keyword := strings.TrimSpace(args.Keyword)
+	kwLower := strings.ToLower(keyword)
+	startPage := max(1, args.Page)
+	maxPages := args.MaxPages
+	if maxPages <= 0 {
+		if kwLower != "" {
+			maxPages = 3
+		} else {
+			maxPages = 1
+		}
+	}
+	if maxPages > 5 {
+		maxPages = 5
+	}
+	maxResults := args.MaxResults
+	if maxResults <= 0 {
+		maxResults = 25
+	}
+	if maxResults > 50 {
+		maxResults = 50
+	}
+
+	var matched []forum.CollectionEntry
+	seen := make(map[string]bool)
+	pagesRead := 0
+	totalPages := 1
+	for p := startPage; p < startPage+maxPages; p++ {
+		col, err := a.forum.Collection(ctx, "", forum.Page{Number: p, Size: 30})
+		if err != nil {
+			if p == startPage {
+				return toolOutcome{Err: err}
+			}
+			break
+		}
+		pagesRead++
+		if tp := int(col.Pagination.TotalPages); tp > totalPages {
+			totalPages = tp
+		}
+		for _, entry := range col.Entries {
+			board := strings.TrimSpace(entry.Board)
+			tid := strings.TrimSpace(string(entry.ID))
+			key := board + "\x00" + tid
+			if tid != "" && seen[key] {
+				continue
+			}
+			if kwLower != "" {
+				hay := strings.ToLower(entry.Title + " " + board + " " + entry.Author.DisplayName() + " " + string(entry.Author.ID))
+				if !strings.Contains(hay, kwLower) {
+					continue
+				}
+			}
+			if tid != "" {
+				seen[key] = true
+			}
+			matched = append(matched, entry)
+			if len(matched) >= maxResults {
+				break
+			}
+		}
+		if len(matched) >= maxResults || p >= totalPages || len(col.Entries) == 0 {
+			break
+		}
+	}
+
+	var sb strings.Builder
+	if keyword != "" {
+		fmt.Fprintf(&sb, "我的收藏文章（搜索关键词「%s」，已检查 %d/%d 页，共命中 %d 篇）：\n", keyword, pagesRead, totalPages, len(matched))
+	} else {
+		fmt.Fprintf(&sb, "我的收藏文章（第 %d 页起，共返回 %d 篇，总 %d 页）：\n", startPage, len(matched), totalPages)
+	}
+	if len(matched) == 0 {
+		sb.WriteString("（暂无匹配的收藏文章）\n")
+		return toolOutcome{Content: sb.String(), Summary: "0 篇收藏命中"}
+	}
+	cites := make([]AICitation, 0, min(len(matched), 8))
+	for i, entry := range matched {
+		board := strings.TrimSpace(entry.Board)
+		tid := strings.TrimSpace(string(entry.ID))
+		url := ""
+		if board != "" && tid != "" {
+			url = a.forum.ThreadURL(board, tid)
+		}
+		fmt.Fprintf(&sb, "%d. 《%s》 | 版面:%s | ID:%s | 作者:%s | 回复:%d | 时间:%s | 帖子链接:byr://thread/%s/%s | 网页:%s\n",
+			i+1, entry.Title, board, tid, formatAuthorWithLink(entry.Author), entry.ReplyCount,
+			formatEpoch(firstNonEmpty(string(entry.PostTime), string(entry.CreatedTime))), board, tid, url)
+		if i < 8 && board != "" && tid != "" {
+			cites = append(cites, AICitation{
+				Kind:     "thread",
+				Title:    entry.Title,
+				URL:      url,
+				Board:    board,
+				ThreadID: tid,
+				Subtitle: fmt.Sprintf("收藏 · %s", board),
+			})
+		}
+	}
+	return toolOutcome{
+		Content:   sb.String(),
+		Summary:   fmt.Sprintf("返回 %d 篇收藏文章", len(matched)),
+		Citations: cites,
+	}
+}
+
+func (a *App) toolGetReadingHistory(account, rawArgs string) toolOutcome {
+	var args struct {
+		Keyword string `json:"keyword"`
+		Limit   int    `json:"limit"`
+	}
+	_ = json.Unmarshal([]byte(rawArgs), &args)
+	keyword := strings.TrimSpace(args.Keyword)
+	kwLower := strings.ToLower(keyword)
+	limit := args.Limit
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	entries := a.local.History(account)
+	matched := make([]struct {
+		Board     string
+		ID        string
+		Title     string
+		VisitedAt int64
+	}, 0, min(len(entries), limit))
+	for _, h := range entries {
+		if kwLower != "" {
+			hay := strings.ToLower(h.Title + " " + h.Board)
+			if !strings.Contains(hay, kwLower) {
+				continue
+			}
+		}
+		matched = append(matched, struct {
+			Board     string
+			ID        string
+			Title     string
+			VisitedAt int64
+		}{Board: h.Board, ID: h.ID, Title: h.Title, VisitedAt: h.VisitedAt})
+		if len(matched) >= limit {
+			break
+		}
+	}
+
+	var sb strings.Builder
+	if keyword != "" {
+		fmt.Fprintf(&sb, "我的本地阅读历史（搜索关键词「%s」，共命中 %d 条）：\n", keyword, len(matched))
+	} else {
+		fmt.Fprintf(&sb, "我的最近阅读历史（共 %d 条，按最近访问排序）：\n", len(matched))
+	}
+	if len(matched) == 0 {
+		sb.WriteString("（暂无匹配的阅读历史记录）\n")
+		return toolOutcome{Content: sb.String(), Summary: "0 条阅读历史"}
+	}
+	cites := make([]AICitation, 0, min(len(matched), 8))
+	for i, h := range matched {
+		board := strings.TrimSpace(h.Board)
+		tid := strings.TrimSpace(h.ID)
+		url := ""
+		if board != "" && tid != "" {
+			url = a.forum.ThreadURL(board, tid)
+		}
+		visited := ""
+		if h.VisitedAt > 0 {
+			visited = formatEpoch(strconv.FormatInt(h.VisitedAt, 10))
+		}
+		fmt.Fprintf(&sb, "%d. 《%s》 | 版面:%s | ID:%s | 浏览时间:%s | 帖子链接:byr://thread/%s/%s | 网页:%s\n",
+			i+1, h.Title, board, tid, visited, board, tid, url)
+		if i < 8 && board != "" && tid != "" {
+			cites = append(cites, AICitation{
+				Kind:     "thread",
+				Title:    firstNonEmpty(h.Title, board+"/"+tid),
+				URL:      url,
+				Board:    board,
+				ThreadID: tid,
+				Subtitle: fmt.Sprintf("历史 · %s", board),
+			})
+		}
+	}
+	return toolOutcome{
+		Content:   sb.String(),
+		Summary:   fmt.Sprintf("返回 %d 条阅读历史", len(matched)),
+		Citations: cites,
+	}
 }
 
 func (a *App) toolWebSearch(ctx context.Context, rawArgs string) toolOutcome {

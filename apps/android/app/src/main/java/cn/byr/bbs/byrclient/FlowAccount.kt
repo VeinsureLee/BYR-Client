@@ -52,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -115,6 +116,7 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
     var postsScanned by remember(cacheKey, epoch) { mutableIntStateOf(restored.scanned) }
     var postsTotalBoards by remember(cacheKey, epoch) { mutableIntStateOf(restored.totalBoards) }
     var postsCheckingBoard by remember(cacheKey, epoch) { mutableStateOf(restored.checkingBoard) }
+    var postsUpdatedAt by remember(cacheKey, epoch) { mutableLongStateOf(restored.updatedAt) }
     var postsLoading by remember(cacheKey, epoch) { mutableStateOf(false) }
     var postsError by remember(cacheKey, epoch) { mutableStateOf("") }
     val postBatches = remember(cacheKey, epoch) {
@@ -134,6 +136,7 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
                 scanned = postsScanned,
                 totalBoards = postsTotalBoards,
                 checkingBoard = postsCheckingBoard,
+                updatedAt = postsUpdatedAt,
                 batches = postBatches.toList(),
             ),
         )
@@ -143,13 +146,14 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
         if (listState.isScrollInProgress) headerSwiped = false
     }
 
-    fun loadNextPostsBatch(authorId: String) {
+    fun loadNextPostsBatch(authorId: String, forceRefreshStructure: Boolean = false) {
         if (postsLoading || !postsHasMore || authorId.isBlank() || authorId.startsWith("IWhisper")) return
         postsStarted = true
         postsLoading = true
         postsError = ""
         persistPostsSnapshot()
         scanJob = scope.launch {
+            var refreshFlag = forceRefreshStructure
             try {
                 while (postsHasMore) {
                     val data = model.call(
@@ -158,25 +162,44 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
                             "author" to authorId,
                             "cursor" to postsCursor,
                             "boardPage" to postsBoardPage,
-                            "maxBoardsPerStep" to 10,
+                            "batchSize" to 4,
+                            "maxBoardsPerStep" to 16,
                             "size" to 20,
+                            "refresh" to refreshFlag,
                         ),
                     ).optJSONObject("data") ?: break
+                    refreshFlag = false
                     postsCursor = data.optInt("nextCursor", postsCursor)
                     postsBoardPage = data.optInt("nextBoardPage", 1)
                     postsScanned = data.optInt("scannedBoards", postsScanned)
                     postsTotalBoards = data.optInt("totalBoards", postsTotalBoards)
                     postsCheckingBoard = data.optString("lastCheckedBoard", postsCheckingBoard)
                     postsHasMore = data.optBoolean("hasMore", false)
+                    postsUpdatedAt = System.currentTimeMillis()
                     if (data.optBoolean("found")) {
-                        val board = data.optString("board")
-                        val boardTitle = data.optString("boardDescription").ifBlank { board }
-                        val pageNum = data.optInt("boardPage", 1)
-                        val totalPages = data.optInt("boardTotalPages", pageNum)
-                        val articles = data.optJSONArray("articles").readingObjects()
-                        val batchKey = "$board#$pageNum"
-                        if (articles.isNotEmpty() && postBatches.none { it.key == batchKey }) {
-                            postBatches.add(ProfileBoardBatch(batchKey, board, boardTitle, pageNum, totalPages, articles))
+                        val rawBatches = data.optJSONArray("batches").readingObjects()
+                        if (rawBatches.isNotEmpty()) {
+                            rawBatches.forEach { b ->
+                                val board = b.optString("board")
+                                val boardTitle = b.optString("boardDescription").ifBlank { board }
+                                val pageNum = b.optInt("boardPage", 1)
+                                val totalPages = b.optInt("boardTotalPages", pageNum)
+                                val articles = b.optJSONArray("articles").readingObjects()
+                                val batchKey = "$board#$pageNum"
+                                if (articles.isNotEmpty() && postBatches.none { it.key == batchKey }) {
+                                    postBatches.add(ProfileBoardBatch(batchKey, board, boardTitle, pageNum, totalPages, articles))
+                                }
+                            }
+                        } else {
+                            val board = data.optString("board")
+                            val boardTitle = data.optString("boardDescription").ifBlank { board }
+                            val pageNum = data.optInt("boardPage", 1)
+                            val totalPages = data.optInt("boardTotalPages", pageNum)
+                            val articles = data.optJSONArray("articles").readingObjects()
+                            val batchKey = "$board#$pageNum"
+                            if (articles.isNotEmpty() && postBatches.none { it.key == batchKey }) {
+                                postBatches.add(ProfileBoardBatch(batchKey, board, boardTitle, pageNum, totalPages, articles))
+                            }
                         }
                         persistPostsSnapshot()
                         break
@@ -193,6 +216,24 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
                 persistPostsSnapshot()
             }
         }
+    }
+
+    fun refreshProfileAndPosts(authorId: String) {
+        scanJob?.cancel()
+        scanJob = null
+        postsLoading = false
+        postsError = ""
+        postsCursor = 0
+        postsBoardPage = 1
+        postsHasMore = true
+        postsScanned = 0
+        postsTotalBoards = 0
+        postsCheckingBoard = ""
+        postsUpdatedAt = 0L
+        postBatches.clear()
+        model.clearProfilePostsSnapshot(epoch, cacheKey)
+        resource.reload()
+        loadNextPostsBatch(authorId, forceRefreshStructure = true)
     }
 
     val resolvedUserId = user?.flowText("id").orEmpty().ifBlank { route.id }
@@ -393,10 +434,13 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
                             ) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text("历史发帖", style = MaterialTheme.typography.titleMedium)
+                                    val updatedLabel = if (postsUpdatedAt > 0L) {
+                                        " · 更新于 " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(postsUpdatedAt))
+                                    } else ""
                                     Text(
                                         when {
-                                            !postsStarted -> "点击按版面逐个查找历史发帖，下滑继续抓取下一个有帖版面"
-                                            postsTotalBoards > 0 -> "已检查 $postsScanned / $postsTotalBoards 个版面 · 已找到 ${postBatches.sumOf { it.articles.size }} 篇"
+                                            !postsStarted -> "点击按 4 个版面一组并发查找，下滑继续抓取后续版面"
+                                            postsTotalBoards > 0 -> "已检查 $postsScanned / $postsTotalBoards 个版面 · 已找到 ${postBatches.sumOf { it.articles.size }} 篇$updatedLabel"
                                             else -> "正在准备版面目录…"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
@@ -408,6 +452,11 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
                                         onClick = { loadNextPostsBatch(resolvedUserId) },
                                         modifier = Modifier.heightIn(min = 44.dp).testTag("profile-posts-load"),
                                     ) { Text("查看历史发帖") }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { refreshProfileAndPosts(resolvedUserId) },
+                                        modifier = Modifier.heightIn(min = 40.dp).testTag("profile-posts-refresh"),
+                                    ) { Text("更新") }
                                 }
                             }
                         }
@@ -494,8 +543,8 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
                                 ) {
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                     Text(
-                                        if (postsTotalBoards > 0) "正在逐版查找（已查 $postsScanned/$postsTotalBoards · ${postsCheckingBoard.ifBlank { "…" }}）"
-                                        else "正在逐版查找历史发帖…",
+                                        if (postsTotalBoards > 0) "正在 4 版并发查找（已查 $postsScanned/$postsTotalBoards · ${postsCheckingBoard.ifBlank { "…" }}）"
+                                        else "正在并发查找历史发帖…",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

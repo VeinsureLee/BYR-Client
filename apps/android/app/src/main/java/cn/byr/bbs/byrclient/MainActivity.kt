@@ -11,8 +11,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -72,6 +78,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -83,6 +90,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -212,6 +220,14 @@ private val readingPages = setOf(
 private const val DetailRoute = "screen/{entry}"
 private const val RootsRoute = "roots"
 
+internal class SearchBottomNavController(
+    val isVisible: () -> Boolean,
+    val reveal: () -> Unit,
+    val hide: () -> Unit,
+)
+
+internal val LocalSearchBottomNav = staticCompositionLocalOf<SearchBottomNavController?> { null }
+
 /** Pages with their own editing, playback, zoom or viewer gestures: they must
  *  not turn a horizontal drag into a back/forward navigation. */
 private val swipeExcludedPages = setOf("compose", "mailCompose", "media", "login")
@@ -238,8 +254,29 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
     val tab = tabs.firstOrNull { it.route == current }
     val hasBottomBar = (destination == RootsRoute || tab != null) && current.page != "compose"
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    // On the Search / AI Q&A root page, hide the bottom navigation bar by default
+    // so the conversation gets maximum vertical space; dragging up on the input
+    // box (or bottom handle in classic search modes) summons it cleanly.
+    var searchNavRevealed by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(current.page, keyboardVisible, destination) {
+        if (current.page != "search" || keyboardVisible || destination != RootsRoute) {
+            searchNavRevealed = false
+        }
+    }
+    val showBottomBar = hasBottomBar && !keyboardVisible && (current.page != "search" || searchNavRevealed)
+    val searchNavController = remember {
+        SearchBottomNavController(
+            isVisible = { searchNavRevealed },
+            reveal = { searchNavRevealed = true },
+            hide = { searchNavRevealed = false },
+        )
+    }
     var lastBack by remember { mutableStateOf(0L) }
     BackHandler(enabled = destination == RootsRoute) {
+        if (current.page == "search" && searchNavRevealed) {
+            searchNavRevealed = false
+            return@BackHandler
+        }
         // A side tab returns to the first root page before the app itself can
         // be exited, matching the reading direction of the pager.
         if (pagerState.currentPage != 0) {
@@ -302,6 +339,7 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
     // frame is not asked to slide, because the destination change is not a
     // reading step. Starting a new pager animation cancels the previous one.
     val showTab: (Route) -> Unit = { item ->
+        searchNavRevealed = false
         if (item.page == "compose") {
             open(item)
         } else {
@@ -326,7 +364,10 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
     // hide the app bar for the full-screen viewer; audio and attachment pages
     // keep it so their title and back affordance stay.
     val fullScreenMedia = current.page == "media" && current.target != "file" && current.target != "audio"
-    CompositionLocalProvider(LocalReadingToolbar provides toolbar) {
+    CompositionLocalProvider(
+        LocalReadingToolbar provides toolbar,
+        LocalSearchBottomNav provides searchNavController,
+    ) {
         Scaffold(
             modifier = Modifier.fillMaxSize().imePadding(),
             topBar = {
@@ -345,8 +386,36 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
                 }
             },
             bottomBar = {
-                if (hasBottomBar && !keyboardVisible) {
-                    Column {
+                AnimatedVisibility(
+                    visible = showBottomBar,
+                    enter = slideInVertically(tween(180)) { it } + fadeIn(tween(140)),
+                    exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120)),
+                ) {
+                    Column(
+                        Modifier.pointerInput(current.page) {
+                            if (current.page != "search") return@pointerInput
+                            val slop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                var travelX = 0f
+                                var travelY = 0f
+                                var last = down.position
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Main)
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) break
+                                    travelX += ch.position.x - last.x
+                                    travelY += ch.position.y - last.y
+                                    last = ch.position
+                                    if (travelY > slop * 1.4f && kotlin.math.abs(travelY) > kotlin.math.abs(travelX) * 1.25f) {
+                                        ch.consume()
+                                        searchNavRevealed = false
+                                        break
+                                    }
+                                }
+                            }
+                        },
+                    ) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         NavigationBar(
                             containerColor = MaterialTheme.colorScheme.surface,

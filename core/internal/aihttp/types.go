@@ -34,7 +34,7 @@ var providerSpecs = []ProviderSpec{
 		DefaultBaseURL:  "https://api.moonshot.cn/v1",
 		DefaultModel:    "kimi-k3.1-pro",
 		PresetModels:    []string{"kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"},
-		NativeWebSearch: true,
+		NativeWebSearch: false,
 	},
 	{
 		ID:              ProviderGLM,

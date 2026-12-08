@@ -64,7 +64,9 @@ type arguments struct {
 	Quote            *application.AIQuote
 	Cursor           int
 	BoardPage        int
+	BatchSize        int
 	MaxBoardsPerStep int
+	Refresh          bool
 }
 
 func (b *Bridge) dispatch(ctx context.Context, operation string, p arguments, session application.SessionInfo) (any, error) {
@@ -261,8 +263,10 @@ func (b *Bridge) dispatch(ctx context.Context, operation string, p arguments, se
 			Author:           p.Author,
 			Cursor:           p.Cursor,
 			BoardPage:        p.BoardPage,
+			BatchSize:        p.BatchSize,
 			MaxBoardsPerStep: p.MaxBoardsPerStep,
 			PageSize:         p.Size,
+			Refresh:          p.Refresh,
 		})
 	default:
 		return nil, errInvalidRequest

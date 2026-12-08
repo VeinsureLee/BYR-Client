@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -69,6 +71,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -661,12 +664,15 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
                     },
                 )
             } else {
+            val searchBottomNav = LocalSearchBottomNav.current
+            val density = LocalDensity.current
+            Column(Modifier.fillMaxSize()) {
             // One container scrolls the whole screen: the form rides away as the
             // reader browses results, giving the list the full viewport, and comes
             // back naturally at the top. Row-level padding lives on the rows
             // themselves, so the list stays full-bleed.
             LazyColumn(
-                modifier = Modifier.fillMaxSize().testTag("search-results"),
+                modifier = Modifier.weight(1f).fillMaxWidth().testTag("search-results"),
                 state = listState,
                 contentPadding = PaddingValues(bottom = 12.dp),
             ) {
@@ -862,6 +868,59 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
                         }
                     }
                 }
+            }
+            if (searchBottomNav != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("search-nav-handle")
+                        .clickable {
+                            if (searchBottomNav.isVisible()) searchBottomNav.hide() else searchBottomNav.reveal()
+                        }
+                        .pointerInput(searchBottomNav) {
+                            val triggerPx = with(density) { 20.dp.toPx() }
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                var travelY = 0f
+                                var last = down.position
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Main)
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) break
+                                    travelY += ch.position.y - last.y
+                                    last = ch.position
+                                    if (travelY < -triggerPx) {
+                                        ch.consume()
+                                        dismissKeyboard()
+                                        searchBottomNav.reveal()
+                                        break
+                                    } else if (travelY > triggerPx && searchBottomNav.isVisible()) {
+                                        ch.consume()
+                                        searchBottomNav.hide()
+                                        break
+                                    }
+                                }
+                            }
+                        },
+                ) {
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Box(
+                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier
+                                    .width(34.dp)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(MaterialTheme.colorScheme.outlineVariant),
+                            )
+                        }
+                    }
+                }
+            }
             }
             }
         }

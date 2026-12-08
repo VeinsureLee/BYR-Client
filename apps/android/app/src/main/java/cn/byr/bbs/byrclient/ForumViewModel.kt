@@ -80,6 +80,7 @@ internal data class ProfilePostsSnapshot(
     val scanned: Int = 0,
     val totalBoards: Int = 0,
     val checkingBoard: String = "",
+    val updatedAt: Long = 0L,
     val batches: List<ProfileBoardBatch> = emptyList(),
 )
 
@@ -118,6 +119,12 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
                 val first = profilePostsCache.keys.iterator().next()
                 profilePostsCache.remove(first)
             }
+        }
+    }
+
+    fun clearProfilePostsSnapshot(epoch: Int, key: String) {
+        synchronized(profilePostsCache) {
+            profilePostsCache.remove("$epoch:$key")
         }
     }
 

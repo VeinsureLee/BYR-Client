@@ -184,6 +184,25 @@ func (f *fakeAIForum) ThreadURL(board, id string) string {
 	return fmt.Sprintf("https://bbs.byr.cn/#!article/%s/%s", board, id)
 }
 
+func (f *fakeAIForum) TopTen(context.Context) (forum.Widget, error) {
+	return forum.Widget{
+		Title: "今日十大",
+		Articles: forum.List[forum.Article]{
+			{ID: "8801", GroupID: "8801", Board: "Talking", Title: "今日热门讨论", Author: forum.User{ID: "bob"}, ReplyCount: 99, PostTime: "1730000000"},
+		},
+	}, nil
+}
+
+func (f *fakeAIForum) Collection(_ context.Context, _ string, _ forum.Page) (forum.Collection, error) {
+	return forum.Collection{
+		Pagination: forum.Pagination{CurrentPage: 1, TotalPages: 1, TotalItems: 2},
+		Entries: forum.List[forum.CollectionEntry]{
+			{ID: "7701", Board: "JobInfo", Title: "秋招算法面经收藏", Author: forum.User{ID: "carol"}, ReplyCount: 42, PostTime: "1730000000"},
+			{ID: "7702", Board: "Talking", Title: "周末食堂测评", Author: forum.User{ID: "dave"}, ReplyCount: 12, PostTime: "1730000000"},
+		},
+	}, nil
+}
+
 type aiTestTransport struct{ handler http.Handler }
 
 func (t aiTestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -399,28 +418,22 @@ func TestAskAIKimiNativeWebSearchAndCancellation(t *testing.T) {
 	history := newMemoryAIHistory()
 
 	var rounds int
-	var echoedBuiltin bool
+	var sawLegacyBuiltin bool
+	var sawStandardWebTool bool
 	hc := &http.Client{Transport: aiTestTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Messages []struct {
-				Role    string `json:"role"`
-				Name    string `json:"name"`
-				Content string `json:"content"`
-			} `json:"messages"`
+			Tools []map[string]any `json:"tools"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		rawTools, _ := json.Marshal(body.Tools)
+		if strings.Contains(string(rawTools), `"builtin_function"`) || strings.Contains(string(rawTools), `"$web_search"`) {
+			sawLegacyBuiltin = true
+		}
+		if strings.Contains(string(rawTools), `"web_search"`) {
+			sawStandardWebTool = true
+		}
 		rounds++
 		w.Header().Set("Content-Type", "text/event-stream")
-		if rounds == 1 {
-			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"ws_1\",\"type\":\"builtin_function\",\"function\":{\"name\":\"$web_search\",\"arguments\":\"{\\\"search_result\\\":{\\\"total_tokens\\\":120}}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n")
-			fmt.Fprint(w, "data: [DONE]\n\n")
-			return
-		}
-		for _, m := range body.Messages {
-			if m.Role == "tool" && m.Name == "$web_search" && strings.Contains(m.Content, `"total_tokens":120`) {
-				echoedBuiltin = true
-			}
-		}
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"参考外部资料 [示例百科](https://example.org/info)。\"},\"finish_reason\":\"stop\"}]}\n\n")
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	})}}
@@ -456,8 +469,11 @@ func TestAskAIKimiNativeWebSearchAndCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !echoedBuiltin {
-		t.Fatal("expected Kimi $web_search arguments to be echoed verbatim")
+	if sawLegacyBuiltin {
+		t.Fatal("kimi must not send retired builtin_function $web_search")
+	}
+	if !sawStandardWebTool || rounds != 1 {
+		t.Fatalf("expected standard web_search tool for kimi (saw=%v rounds=%d)", sawStandardWebTool, rounds)
 	}
 	foundWebCite := false
 	for _, c := range conv.Messages[1].Citations {
@@ -514,5 +530,108 @@ func TestExtractMarkdownCitationsIncludesFloorsUsersAndBoards(t *testing.T) {
 	})
 	if !strings.Contains(floorMsg, "byr://thread/JobInfo/9001#floor=9002&pos=2") || !strings.Contains(floorMsg, "byr://user/bob") {
 		t.Fatalf("expected floor and user deep-links in quoted prompt, got:\n%s", floorMsg)
+	}
+}
+
+func TestAskAICollectionsReadingHistoryAndDSMLRecovery(t *testing.T) {
+	store, err := local.Open(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Visit(context.Background(), "alice", local.History{
+		Board: "JobInfo", ID: "6601", Title: "大厂实习经验回顾", VisitedAt: 1730000100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Visit(context.Background(), "otherUser", local.History{
+		Board: "Talking", ID: "6602", Title: "别人看过的隐私帖", VisitedAt: 1730000200,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var rounds int
+	var sawCollections, sawHistory, sawHot bool
+	hc := &http.Client{Transport: aiTestTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Name    string `json:"name"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		rounds++
+		w.Header().Set("Content-Type", "text/event-stream")
+		if rounds == 1 {
+			// Simulate DeepSeek leaking raw DSML XML instead of structured tool_calls!
+			leaked := "先查一下：< | | DSML | | invoke name=\"forum_get_collections\">< | | DSML | | parameter name=\"keyword\" string=\"true\">算法</ | | DSML | | parameter></ | | DSML | | invoke>< | | DSML | | invoke name=\"forum_get_reading_history\">< | | DSML | | parameter name=\"keyword\" string=\"true\">实习</ | | DSML | | parameter></ | | DSML | | invoke>< | | DSML | | invoke name=\"forum_get_hot\">< | | DSML | | parameter name=\"kind\" string=\"true\">topten</ | | DSML | | parameter></ | | DSML | | invoke>"
+			b, _ := json.Marshal(leaked)
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%s},\"finish_reason\":\"stop\"}]}\n\n", string(b))
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		for _, m := range body.Messages {
+			if m.Role == "tool" && strings.Contains(m.Content, "秋招算法面经收藏") && !strings.Contains(m.Content, "周末食堂测评") {
+				sawCollections = true
+			}
+			if m.Role == "tool" && strings.Contains(m.Content, "大厂实习经验回顾") && !strings.Contains(m.Content, "别人看过的隐私帖") {
+				sawHistory = true
+			}
+			if m.Role == "tool" && strings.Contains(m.Content, "今日热门讨论") {
+				sawHot = true
+			}
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"为你找到收藏 [秋招算法面经收藏](byr://thread/JobInfo/7701) 和历史 [大厂实习经验回顾](byr://thread/JobInfo/6601)。\"},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	})}}
+
+	app, err := New(Options{
+		Local:        store,
+		AISecrets:    &memoryAISecrets{},
+		AIHistory:    newMemoryAIHistory(),
+		AIHTTPClient: hc,
+		AIAllowLocal: true,
+		ForumFactory: func(TokenSource, func() bool) (ForumClient, error) { return &fakeAIForum{}, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.mu.Lock()
+	app.session = Credential{Username: "alice", Token: "tokA"}
+	app.generation = 1
+	app.mu.Unlock()
+	if _, err := app.SaveAIProvider(context.Background(), SaveAIProviderRequest{
+		Provider: "deepseek", APIKey: "sk-ds-test-1234", BaseURL: "https://mock.ds.test", SetActive: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var streamed strings.Builder
+	sawReset := false
+	conv, err := app.AskAI(context.Background(), AIAskRequest{
+		Question: "搜一下我收藏的算法帖和我看过的实习历史",
+	}, func(ev AIEvent) {
+		switch ev.Type {
+		case "delta":
+			streamed.WriteString(ev.Delta)
+		case "reset_content":
+			sawReset = true
+			streamed.Reset()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sawCollections || !sawHistory || !sawHot {
+		t.Fatalf("expected all 3 recovered tools to execute (collections=%v history=%v hot=%v)", sawCollections, sawHistory, sawHot)
+	}
+	if !sawReset {
+		t.Fatal("expected reset_content event separating pre-tool chatter from final answer")
+	}
+	if strings.Contains(streamed.String(), "DSML") || strings.Contains(conv.Messages[1].Content, "DSML") {
+		t.Fatalf("DSML leaked into output: streamed=%q final=%q", streamed.String(), conv.Messages[1].Content)
+	}
+	if !strings.Contains(conv.Messages[1].Content, "秋招算法面经收藏") || !strings.Contains(conv.Messages[1].Content, "大厂实习经验回顾") {
+		t.Fatalf("unexpected final answer: %q", conv.Messages[1].Content)
 	}
 }

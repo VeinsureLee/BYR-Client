@@ -139,11 +139,6 @@ func (c *Client) ChatStream(
 	}
 	if req.NativeWebSearch {
 		switch spec.ID {
-		case ProviderKimi:
-			tools = append(tools, rawToolEntry{
-				"type":     "builtin_function",
-				"function": map[string]any{"name": "$web_search"},
-			})
 		case ProviderGLM:
 			tools = append(tools, rawToolEntry{
 				"type": "web_search",

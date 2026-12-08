@@ -355,7 +355,7 @@ private fun autoQuickMailTitle(sender: String): String {
 }
 
 /** One emoji category: a label under the panel header and its gif names. */
-private data class EmojiGroup(val label: String, val items: List<String>)
+internal data class EmojiGroup(val label: String, val items: List<String>)
 
 /**
  * Every emoji packed into `assets/em` (synced from `core/resources/em`),
@@ -364,7 +364,7 @@ private data class EmojiGroup(val label: String, val items: List<String>)
  * (`emb6`, `emb6r`), so the sort key is (number, suffix) and `em2` lands
  * before `em10`.
  */
-private fun loadForumEmojiGroups(context: Context): List<EmojiGroup> {
+internal fun loadForumEmojiGroups(context: Context): List<EmojiGroup> {
     val names = context.assets.list("em").orEmpty()
         .filter { it.endsWith(".gif", ignoreCase = true) }
     // `emb6r` shares its number with `emb6`, so (number, suffix) sorts the `r`
@@ -948,7 +948,7 @@ private fun FlowMessageBubble(
  * than a filled cartoon icon. It tints to [active] when the panel is open.
  */
 @Composable
-private fun EmojiGlyph(active: Boolean) {
+internal fun EmojiGlyph(active: Boolean) {
     val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(Modifier.size(24.dp)) {
         val stroke = 1.8.dp.toPx()
@@ -969,6 +969,76 @@ private fun EmojiGlyph(active: Boolean) {
             if (i == -8) path.moveTo(x, y) else path.lineTo(x, y)
         }
         drawPath(path, tint, style = Stroke(width = stroke, cap = StrokeCap.Round))
+    }
+}
+
+@Composable
+internal fun ForumEmojiPanel(
+    emojiGroups: List<EmojiGroup>,
+    enabled: Boolean,
+    panelTag: String,
+    onPickToken: (String) -> Unit,
+) {
+    var emojiGroup by remember(emojiGroups) { mutableIntStateOf(0) }
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                emojiGroups.forEachIndexed { index, group ->
+                    val selected = emojiGroup == index
+                    Column(
+                        Modifier.weight(1f).heightIn(min = 40.dp)
+                            .clickable { emojiGroup = index },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            group.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Box(
+                            Modifier.padding(top = 3.dp)
+                                .width(22.dp)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(1.5.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primary
+                                    else Color.Transparent,
+                                ),
+                        )
+                    }
+                }
+            }
+            val selectedItems = emojiGroups.getOrNull(emojiGroup)?.items.orEmpty()
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(7),
+                modifier = Modifier.fillMaxWidth().height(236.dp).testTag(panelTag),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                items(selectedItems, key = { it }) { fileName ->
+                    val token = "[" + fileName.removeSuffix(".gif") + "]"
+                    Box(
+                        Modifier
+                            .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = enabled) { onPickToken(token) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ReadingImage(
+                            modifier = Modifier.size(30.dp),
+                            label = token,
+                            asset = "em/$fileName",
+                            maxPixels = 110,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

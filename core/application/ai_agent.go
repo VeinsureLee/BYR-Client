@@ -24,12 +24,14 @@ func buildAISystemPrompt(now time.Time, webSearchOn bool, nativeWebSearch bool) 
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "你是北邮人论坛（BYR BBS）客户端内置的 AI 问答助手。当前日期：%s。\n", now.Format("2006-01-02"))
 	sb.WriteString(`工作原则：
-1. 你拥有一组只读论坛工具（forum_*），可实时查询分区结构、各版面实时流量与活跃排行、今日十大/推荐/时间线、按关键词或作者搜帖、浏览版面、阅读帖子多页正文与楼层、查询用户资料。所有工具均为只读，绝不虚构不存在的帖子或数据。
+1. 你拥有一组只读论坛工具（forum_*），可实时查询分区结构、各版面实时流量与活跃排行、今日十大/推荐/时间线、按关键词或作者搜帖、浏览版面、阅读帖子多页正文与楼层、查询用户资料，以及搜索当前登录账号自己的收藏文章（forum_get_collections）和本地阅读历史（forum_get_reading_history）。所有工具均为只读，绝不虚构不存在的帖子或数据。
 2. 回答论坛相关问题时：
    - 问「今天有什么新鲜事/热门」优先用 forum_get_hot(kind="topten")；需要看各模块活跃度用 forum_get_traffic。
    - 问「查某话题/实习/征友/某关键词」优先用 forum_search_articles 定位帖子，必要时再用 forum_get_thread 或 forum_search_threads 阅读正文。
+   - 问「我收藏过什么帖子/找一下我收藏的某某帖」调用 forum_get_collections；问「我最近看过什么帖子/浏览历史里那篇某某帖」调用 forum_get_reading_history；找到帖子后如需正文再调用 forum_get_thread。
    - 若用户引用了帖子中的某个楼层提问，请优先围绕该引用楼层直接解答；若用户要求结合上下文或分析整帖，再调用 forum_get_thread 读取该帖其他楼层。
    - 若用户引用了某位论坛用户的资料提问，请围绕该用户信息解答；若用户想了解该用户的发帖情况，可调用 forum_search_articles(author=用户ID) 或 forum_get_user 查询。
+   - 工具调用阶段只需直接发起工具调用，不要在正文中输出任何 XML / DSML / 伪代码调用标签；拿到工具结果后再生成最终面向用户的中文回答。
    - 引用论坛实体时，请务必使用可点击的 Markdown 链接格式，方便用户一键跳转：
      * 帖子：[帖子标题](byr://thread/版面英文名/帖子ID)（例如 [实习分享](byr://thread/JobInfo/12345)）
      * 具体楼层：[#楼层号](byr://thread/版面英文名/帖子ID#pos=楼层号) 或 [3楼](byr://thread/JobInfo/12345#pos=3)（若工具提供了 floorId 可写 #floor=楼层ID&pos=楼层号）；每次引用或点评帖子里的某一楼时都必须加上该楼层链接
@@ -264,6 +266,12 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 		Role:    "user",
 		Content: formatQuotedUserMessage(question, quoteCopy),
 	})
+	// Preserve a clean copy of the pre-tool conversation so a final synthesis round
+	// can summarize tool facts without leaving raw tool_calls/tool messages when
+	// tools are omitted (which triggers DeepSeek DSML tag leakage).
+	baseMessages := append([]aihttp.Message(nil), llmMessages...)
+	var gatheredFacts []string
+	synthesisMode := false
 
 	var traces []AIToolTrace
 	citations := make([]AICitation, 0, 8)
@@ -320,19 +328,23 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 			break
 		}
 		roundHasOutput := false
+		streamFilter := &dsmlStreamFilter{}
 		res, chatErr := a.aiHTTP().ChatStream(requestCtx, endpoint, aihttp.ChatRequest{
 			Messages:        llmMessages,
 			Tools:           tools,
 			NativeWebSearch: useNativeWeb,
 		}, func(delta aihttp.StreamDelta) {
 			if delta.Content != "" {
-				roundHasOutput = true
-				answerBuilder.WriteString(delta.Content)
-				emit(AIEvent{
-					Type:           "delta",
-					ConversationID: conv.ID,
-					Delta:          delta.Content,
-				})
+				safe := streamFilter.Push(delta.Content)
+				if safe != "" {
+					roundHasOutput = true
+					answerBuilder.WriteString(safe)
+					emit(AIEvent{
+						Type:           "delta",
+						ConversationID: conv.ID,
+						Delta:          safe,
+					})
+				}
 			}
 		})
 		for _, wc := range res.WebCitations {
@@ -347,27 +359,53 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 			runErr = chatErr
 			break
 		}
-		if len(res.ToolCalls) == 0 {
-			if !roundHasOutput && res.Content != "" {
-				answerBuilder.WriteString(res.Content)
-				emit(AIEvent{Type: "delta", ConversationID: conv.ID, Delta: res.Content})
+
+		roundCalls := res.ToolCalls
+		if len(roundCalls) == 0 && !synthesisMode && round < maxAgentRounds-1 {
+			if recovered := parseLeakedDSMLToolCalls(res.Content); len(recovered) > 0 {
+				roundCalls = recovered
+			}
+		}
+
+		if len(roundCalls) == 0 {
+			if flushed := streamFilter.Flush(); flushed != "" {
+				roundHasOutput = true
+				answerBuilder.WriteString(flushed)
+				emit(AIEvent{Type: "delta", ConversationID: conv.ID, Delta: flushed})
+			}
+			cleaned := stripDSMLMarkup(res.Content)
+			if !roundHasOutput && cleaned != "" {
+				roundHasOutput = true
+				answerBuilder.WriteString(cleaned)
+				emit(AIEvent{Type: "delta", ConversationID: conv.ID, Delta: cleaned})
+			}
+			// If the model emitted only raw DSML markup with no prose answer, hand off
+			// cleanly to a tool-free synthesis turn so the user gets a real answer.
+			if strings.TrimSpace(answerBuilder.String()) == "" && !synthesisMode && len(gatheredFacts) > 0 && round < maxAgentRounds-1 {
+				synthesisMode = true
+				tools = nil
+				useNativeWeb = false
+				llmMessages = buildSynthesisMessages(baseMessages, gatheredFacts)
+				continue
 			}
 			break
 		}
 
-		// Model requested tool calls; append assistant message and execute tools.
-		llmMessages = append(llmMessages, aihttp.Message{
-			Role:             "assistant",
-			Content:          res.Content,
-			ReasoningContent: res.ReasoningContent,
-			ToolCalls:        res.ToolCalls,
-		})
-		if res.Content != "" && !strings.HasSuffix(answerBuilder.String(), "\n") {
-			answerBuilder.WriteString("\n\n")
-			emit(AIEvent{Type: "delta", ConversationID: conv.ID, Delta: "\n\n"})
+		// Tool-calling phase: clear any pre-tool chatter so tool execution and final
+		// answer generation stay cleanly separated in the UI and saved transcript.
+		if answerBuilder.Len() > 0 {
+			answerBuilder.Reset()
+			emit(AIEvent{Type: "reset_content", ConversationID: conv.ID})
 		}
 
-		for _, tc := range res.ToolCalls {
+		llmMessages = append(llmMessages, aihttp.Message{
+			Role:             "assistant",
+			Content:          stripDSMLMarkup(res.Content),
+			ReasoningContent: res.ReasoningContent,
+			ToolCalls:        roundCalls,
+		})
+
+		for _, tc := range roundCalls {
 			if sessionErr := a.ensureSessionCurrent(requestCtx, credential, generation); sessionErr != nil {
 				runErr = sessionErr
 				break
@@ -376,21 +414,7 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 			trace := AIToolTrace{Name: tc.Function.Name, Label: label}
 			emit(AIEvent{Type: "tool_start", ConversationID: conv.ID, Tool: &trace})
 
-			// Kimi's $web_search builtin_function requires echoing arguments verbatim.
-			if tc.Function.Name == "$web_search" {
-				trace.Summary = "已由 Kimi 联网检索"
-				traces = append(traces, trace)
-				emit(AIEvent{Type: "tool_done", ConversationID: conv.ID, Tool: &trace})
-				llmMessages = append(llmMessages, aihttp.Message{
-					Role:       "tool",
-					ToolCallID: tc.ID,
-					Name:       tc.Function.Name,
-					Content:    tc.Function.Arguments,
-				})
-				continue
-			}
-
-			outcome := a.executeAITool(requestCtx, generation, tc.Function.Name, tc.Function.Arguments)
+			outcome := a.executeAITool(requestCtx, credential.Username, generation, tc.Function.Name, tc.Function.Arguments)
 			for _, cite := range outcome.Citations {
 				addCitation(cite)
 			}
@@ -410,20 +434,25 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 				emit(AIEvent{Type: "citations", ConversationID: conv.ID, Citations: citations})
 			}
 
+			trimmedPayload := limitRunes(toolPayload, maxToolResultRunes)
+			gatheredFacts = append(gatheredFacts, fmt.Sprintf("### %s\n%s", label, limitRunes(trimmedPayload, 3200)))
 			llmMessages = append(llmMessages, aihttp.Message{
 				Role:       "tool",
 				ToolCallID: tc.ID,
 				Name:       tc.Function.Name,
-				Content:    limitRunes(toolPayload, maxToolResultRunes),
+				Content:    trimmedPayload,
 			})
 		}
 		if runErr != nil {
 			break
 		}
-		// On the final round, tell the model to synthesize a direct answer without more tools.
+		// Before the final round, transition cleanly to a tool-free synthesis prompt
+		// (without raw tool_calls/tool messages) so models never leak DSML markup.
 		if round == maxAgentRounds-2 {
+			synthesisMode = true
 			tools = nil
 			useNativeWeb = false
+			llmMessages = buildSynthesisMessages(baseMessages, gatheredFacts)
 		}
 	}
 
@@ -431,7 +460,7 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 		return AIConversation{}, sessionErr
 	}
 
-	finalText := strings.TrimSpace(answerBuilder.String())
+	finalText := strings.TrimSpace(stripDSMLMarkup(answerBuilder.String()))
 	if runErr != nil && finalText == "" {
 		emit(AIEvent{Type: "error", ConversationID: conv.ID, Error: runErr.Error()})
 		return conv, runErr
@@ -495,6 +524,26 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 		return conv, nil
 	}
 	return conv, runErr
+}
+
+func buildSynthesisMessages(base []aihttp.Message, facts []string) []aihttp.Message {
+	out := make([]aihttp.Message, 0, len(base)+1)
+	out = append(out, base...)
+	if len(facts) == 0 {
+		return out
+	}
+	var sb strings.Builder
+	sb.WriteString("【已检索到的工具结果汇总】\n")
+	for _, f := range facts {
+		sb.WriteString(f)
+		sb.WriteString("\n\n")
+	}
+	sb.WriteString("请严格根据以上已检索结果直接撰写清晰、完整的最终中文回答，保留帖子的 Markdown 链接（含楼层与用户链接），不要再调用任何工具或输出任何调用标签。")
+	out = append(out, aihttp.Message{
+		Role:    "user",
+		Content: limitRunes(sb.String(), 18000),
+	})
+	return out
 }
 
 var (

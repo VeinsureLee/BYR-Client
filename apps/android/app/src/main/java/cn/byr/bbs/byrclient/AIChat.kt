@@ -440,6 +440,7 @@ internal fun AIChatPanel(
     val keyboardController = LocalSoftwareKeyboardController.current
     val aiSettings by model.aiSettings.collectAsState()
     val density = LocalDensity.current
+    val searchBottomNav = LocalSearchBottomNav.current
 
     LaunchedEffect(model, epoch) {
         model.refreshAISettings()
@@ -695,6 +696,9 @@ internal fun AIChatPanel(
                                 updateAssistant { it.copy(content = it.content + chunk) }
                             }
                         }
+                        "reset_content" -> {
+                            updateAssistant { it.copy(content = "") }
+                        }
                         "tool_start" -> {
                             val tool = ev.optJSONObject("tool")
                             if (tool != null) {
@@ -852,10 +856,13 @@ internal fun AIChatPanel(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(Unit) {
+                        .pointerInput(embedded, searchBottomNav) {
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                 userTouchingList = true
+                                if (embedded && searchBottomNav?.isVisible() == true) {
+                                    searchBottomNav.hide()
+                                }
                                 try {
                                     do {
                                         val ev = awaitPointerEvent(PointerEventPass.Initial)
@@ -973,17 +980,73 @@ internal fun AIChatPanel(
 
             // DeepSeek-style bottom composer: quote preview + short single-line placeholder
             // input + model picker & web search pills directly underneath next to Send.
+            // On the root Search tab, dragging UP on this composer card summons the hidden
+            // bottom navigation bar (and dragging down tucks it away again).
+            val composerNavGesture = if (embedded && searchBottomNav != null) {
+                Modifier.pointerInput(searchBottomNav) {
+                    val slop = viewConfiguration.touchSlop
+                    val triggerPx = with(density) { 26.dp.toPx() }
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var travelX = 0f
+                        var travelY = 0f
+                        var last = down.position
+                        var claimed = false
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Main)
+                            if (ev.changes.size != 1) break
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) {
+                                if (claimed) ch.consume()
+                                break
+                            }
+                            travelX += ch.position.x - last.x
+                            travelY += ch.position.y - last.y
+                            last = ch.position
+                            if (!claimed && abs(travelY) > slop && abs(travelY) > abs(travelX) * 1.25f) {
+                                if (travelY < -triggerPx) {
+                                    ch.consume()
+                                    claimed = true
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    searchBottomNav.reveal()
+                                } else if (travelY > triggerPx && searchBottomNav.isVisible()) {
+                                    ch.consume()
+                                    claimed = true
+                                    searchBottomNav.hide()
+                                }
+                            } else if (claimed) {
+                                ch.consume()
+                            }
+                        }
+                    }
+                }
+            } else Modifier
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().then(composerNavGesture).testTag("ai-composer-card"),
             ) {
                 Column(Modifier.fillMaxWidth()) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    if (embedded && searchBottomNav != null) {
+                        Box(
+                            Modifier.fillMaxWidth().padding(top = 5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier
+                                    .width(30.dp)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(MaterialTheme.colorScheme.outlineVariant),
+                            )
+                        }
+                    }
                     Surface(
                         color = LocalForumColors.current.subtleSurface,
                         shape = RoundedCornerShape(18.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Column(
                             Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
@@ -1421,7 +1484,7 @@ private fun AiUnconfiguredCard(onConfigure: () -> Unit) {
             }
             Text("AI 问答尚未配置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(
-                "在设置中填写 Kimi、GLM 或 DeepSeek 的 API Key 后，即可查询论坛实时流量、检索帖子、引用楼层/用户提问及联网搜索。",
+                "在设置中填写 Kimi、GLM 或 DeepSeek 的 API Key 后，即可查询论坛实时流量、检索帖子/收藏/阅读历史、引用楼层或用户提问及联网搜索。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1622,6 +1685,34 @@ private fun buildAiLinkContext(quote: JSONObject?, citations: List<JSONObject>):
     return AiLinkContext(defaultThread = defaultThread, knownUsers = users)
 }
 
+private fun rankCitationsForAnswer(content: String, citations: List<JSONObject>): List<JSONObject> {
+    if (citations.size <= 2) return citations
+    val lowerContent = content.lowercase()
+    return citations.withIndex().sortedWith(
+        compareByDescending<IndexedValue<JSONObject>> { (_, cite) ->
+            val kind = cite.optString("kind")
+            val url = cite.optString("url").lowercase()
+            val title = cite.optString("title").lowercase()
+            val board = cite.optString("board").lowercase()
+            val tid = cite.optString("threadId")
+            val uid = cite.optString("userId").lowercase()
+            var score = when (kind) {
+                "floor" -> 40
+                "user" -> 35
+                "thread" -> 30
+                "web" -> 25
+                "board" -> 15
+                else -> 10
+            }
+            if (url.isNotBlank() && lowerContent.contains(url)) score += 100
+            if (board.isNotBlank() && tid.isNotBlank() && lowerContent.contains("$board/$tid")) score += 90
+            if (uid.isNotBlank() && lowerContent.contains("byr://user/$uid")) score += 85
+            if (title.length >= 2 && lowerContent.contains(title)) score += 50
+            score
+        }.thenBy { it.index },
+    ).map { it.value }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AiAssistantBubble(
@@ -1630,7 +1721,9 @@ private fun AiAssistantBubble(
     context: Context,
     open: (Route) -> Unit,
 ) {
+    // Tools stay calmly collapsed during search and after completion unless the user taps to inspect.
     var expandTools by remember(msg.id) { mutableStateOf(false) }
+    var expandCitations by remember(msg.id) { mutableStateOf(false) }
     val extendedColors = LocalForumColors.current
 
     Surface(
@@ -1642,10 +1735,11 @@ private fun AiAssistantBubble(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (msg.tools.isNotEmpty()) {
                 val runningTool = msg.tools.lastOrNull { it.running }
+                val doneCount = msg.tools.count { !it.running }
                 Surface(
                     color = extendedColors.subtleSurface,
                     shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth().clickable { expandTools = !expandTools },
+                    modifier = Modifier.fillMaxWidth().testTag("ai-tools-bar").clickable { expandTools = !expandTools },
                 ) {
                     Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
@@ -1655,9 +1749,11 @@ private fun AiAssistantBubble(
                             if (runningTool != null) {
                                 CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                                 Text(
-                                    runningTool.label,
+                                    "检索中（$doneCount/${msg.tools.size}）：${runningTool.label}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
                             } else {
@@ -1668,14 +1764,21 @@ private fun AiAssistantBubble(
                                     modifier = Modifier.size(15.dp),
                                 )
                                 Text(
-                                    "已完成 ${msg.tools.size} 步工具查询（点击${if (expandTools) "收起" else "展开"}）",
+                                    "已完成 ${msg.tools.size} 步工具检索",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
+                            Text(
+                                if (expandTools) "收起" else "详情",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-                        if (expandTools || runningTool != null) {
+                        if (expandTools) {
                             msg.tools.forEach { t ->
                                 val statusText = when {
                                     t.running -> "进行中…"
@@ -1735,11 +1838,16 @@ private fun AiAssistantBubble(
             }
 
             if (msg.citations.isNotEmpty()) {
+                val rankedCitations = remember(msg.content, msg.citations) {
+                    rankCitationsForAnswer(msg.content, msg.citations)
+                }
+                val visibleCitations = if (expandCitations) rankedCitations.take(12) else rankedCitations.take(2)
+                val hiddenCount = (rankedCitations.size - 2).coerceAtLeast(0)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    msg.citations.take(10).forEach { cite ->
+                    visibleCitations.forEach { cite ->
                         val kind = cite.optString("kind")
                         val badge = when (kind) {
                             "floor" -> "楼层"
@@ -1761,6 +1869,23 @@ private fun AiAssistantBubble(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).widthIn(max = 260.dp),
+                            )
+                        }
+                    }
+                    if (hiddenCount > 0) {
+                        Surface(
+                            color = extendedColors.subtleSurface,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .testTag("ai-citations-toggle")
+                                .clickable { expandCitations = !expandCitations },
+                        ) {
+                            Text(
+                                if (expandCitations) "收起引用" else "+$hiddenCount 更多引用",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             )
                         }
                     }

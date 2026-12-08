@@ -71,8 +71,11 @@ func TestChatStreamAssemblesContentAndToolCalls(t *testing.T) {
 		t.Fatalf("assembled tool call mismatch: %+v", res.ToolCalls[0])
 	}
 	rawTools, _ := json.Marshal(capturedBody["tools"])
-	if !strings.Contains(string(rawTools), `"builtin_function"`) || !strings.Contains(string(rawTools), `"$web_search"`) {
-		t.Fatalf("missing kimi native web search tool: %s", rawTools)
+	if strings.Contains(string(rawTools), `"builtin_function"`) || strings.Contains(string(rawTools), `"$web_search"`) {
+		t.Fatalf("kimi /v1/chat/completions must not send retired builtin_function $web_search: %s", rawTools)
+	}
+	if !strings.Contains(string(rawTools), `"forum_get_traffic"`) {
+		t.Fatalf("missing standard function tool: %s", rawTools)
 	}
 }
 

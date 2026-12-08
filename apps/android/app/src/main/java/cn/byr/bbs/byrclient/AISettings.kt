@@ -352,7 +352,7 @@ internal fun FlowAISettings(model: ForumViewModel) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("站外联网搜索", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "用于回答与北邮人论坛无关的问题；Kimi/GLM 优先走厂商内置联网，DeepSeek 使用下方搜索引擎并附手机浏览器打开入口。",
+                            "用于回答与北邮人论坛无关的问题；GLM 优先走厂商内置联网，Kimi / DeepSeek 使用下方搜索引擎并附手机浏览器打开入口。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
