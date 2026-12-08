@@ -125,6 +125,9 @@ type App struct {
 	contacts                []application.Contact
 	chat                    []application.ChatMessage
 	expandedMessages        map[string]bool
+	chatDraft               string
+	chatDraftTarget         string
+	chatSendUnknown         bool
 	mailEditor              mailEditor
 	editor                  editor
 	vote                    forum.Vote
@@ -673,9 +676,17 @@ func (a *App) load() {
 			return func() { a.contacts = v }, err
 		})
 	case "chat":
+		if a.chatDraftTarget != r.Name {
+			a.chatDraft = ""
+			a.chatDraftTarget = r.Name
+			a.chatSendUnknown = false
+		}
 		a.loadData("加载会话正文", func(ctx context.Context) (func(), error) {
 			v, err := a.Core.Conversation(ctx, r.Name)
-			return func() { a.chat = v }, err
+			return func() {
+				a.chat = v
+				a.chatSendUnknown = false
+			}, err
 		})
 	case "mailbox":
 		if r.Name == "" {

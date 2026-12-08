@@ -3,36 +3,63 @@ package buildflow
 import (
 	"archive/zip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// BuildAndroid packages the selected production Android module. The owner has
-// selected Gio (see apps/android/decision.json); this method refuses to build
-// when the decision still points elsewhere. The APK uses the debug signing key
-// until a release keystore is configured.
+func (e Engine) runAndroidGradle(ctx context.Context, env map[string]string, tasks ...string) error {
+	if env == nil {
+		env = make(map[string]string)
+	}
+	if os.Getenv("ANDROID_HOME") == "" {
+		sdk := os.Getenv("ANDROID_SDK_ROOT")
+		if sdk == "" {
+			if adb, err := exec.LookPath("adb"); err == nil {
+				candidate := filepath.Dir(filepath.Dir(adb))
+				if fileExists(filepath.Join(candidate, "platforms", "android-36", "android.jar")) {
+					sdk = candidate
+				}
+			}
+		}
+		if sdk != "" {
+			env["ANDROID_HOME"] = sdk
+		}
+	}
+	directory := filepath.Join(e.Root, "apps", "android")
+	if runtime.GOOS == "windows" {
+		return e.Run(ctx, directory, env, "cmd.exe",
+			append([]string{"/d", "/c", filepath.Join(directory, "gradlew.bat")}, tasks...)...)
+	}
+	return e.Run(ctx, directory, env, "sh", append([]string{filepath.Join(directory, "gradlew")}, tasks...)...)
+}
+
 func (e Engine) BuildAndroidProduction(ctx context.Context) (string, error) {
-	decision, err := e.AndroidStatus()
+	version, code, err := androidReleaseVersion()
 	if err != nil {
 		return "", err
 	}
-	if decision.Status == "pending" || decision.SelectedFramework == nil || decision.ProductionModule == nil {
-		return "", ErrAndroidUndecided
+	env := map[string]string{"BYR_ANDROID_VERSION": version, "BYR_ANDROID_VERSION_CODE": strconv.Itoa(code)}
+	if err := e.runAndroidGradle(ctx, env, ":app:assembleForumDebug"); err != nil {
+		return "", err
 	}
-	if *decision.SelectedFramework != "gio" {
-		return "", fmt.Errorf("Android framework %q is not implemented; only gio is available", *decision.SelectedFramework)
+	build, err := outputDirectory(e.Root, "build")
+	if err != nil {
+		return "", err
 	}
-	module := filepath.Join(e.Root, filepath.FromSlash(*decision.ProductionModule))
-	if !fileExists(filepath.Join(module, "go.mod")) {
-		return "", errors.New("production Android module is missing")
+	apk := filepath.Join(build, "android", "gradle", "app", "outputs", "apk", "forum", "debug", "app-forum-debug.apk")
+	if err := requireInside(build, apk); err != nil {
+		return "", err
+	}
+	if err := verifyAndroidAPK(apk); err != nil {
+		return "", err
 	}
 	dist, err := outputDirectory(e.Root, "dist")
 	if err != nil {
@@ -43,69 +70,15 @@ func (e Engine) BuildAndroidProduction(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer removeGenerated(dist, prepared)
+
 	const artifact = "BYR-Client-android-arm64.apk"
-	path := filepath.Join(prepared, artifact)
-	version, versionCode, err := androidReleaseVersion()
-	if err != nil {
+	copied := filepath.Join(prepared, artifact)
+	if err := copyAndroidAPK(apk, copied); err != nil {
 		return "", err
 	}
-	environment := hostEnvironment()
-	sdk := os.Getenv("ANDROID_HOME")
-	if sdk == "" {
-		sdk = os.Getenv("ANDROID_SDK_ROOT")
-		environment["ANDROID_HOME"] = sdk
-	}
-	cleanupBridge, err := e.buildAndroidBridge(ctx, module, prepared, sdk, environment)
-	if err != nil {
-		return "", fmt.Errorf("build Android media bridge: %w", err)
-	}
-	defer cleanupBridge()
-	// Gio v0.10.3 only forwards the legacy Activity.onBackPressed callback.
-	// Targeting Android 15+ can opt the app into predictive back, where the
-	// system finishes the Activity without calling Gio's handler. Keep the
-	// legacy behavior until Gio ships OnBackInvokedCallback support.
-	gogioVersion := fmt.Sprintf("%s.%d", version, versionCode)
-	if err := e.Run(ctx, module, environment, "go", "run", "./internal/giofix", "tool", "gogio",
-		"-target", "android", "-arch", "arm64", "-minsdk", "24", "-targetsdk", "34",
-		"-appid", "cn.byr.bbs.byrclient", "-name", "BYR Client",
-		"-version", gogioVersion, "-icon", "resources/icon.png",
-		"-o", path, "."); err != nil {
-		return "", err
-	}
-	archive, err := zip.OpenReader(path)
-	if err != nil {
-		return "", errors.New("gogio did not produce a readable APK")
-	}
-	var manifest, native, dex bool
-	for _, file := range archive.File {
-		if file.Name == "AndroidManifest.xml" && file.UncompressedSize64 > 0 {
-			manifest = true
-		}
-		if file.Name == "lib/arm64-v8a/libgio.so" && file.UncompressedSize64 > 0 {
-			native = true
-		}
-		if file.Name == "classes.dex" && file.UncompressedSize64 > 0 {
-			dex = true
-		}
-	}
-	if err := archive.Close(); err != nil {
-		return "", err
-	}
-	if !manifest || !native || !dex {
-		return "", errors.New("Android APK is missing its manifest, ARM64 library or DEX")
-	}
-	input, err := os.Open(path)
+	digest, err := fileSHA256(copied)
 	if err != nil {
 		return "", err
-	}
-	digest := sha256.New()
-	_, copyErr := io.Copy(digest, input)
-	closeErr := input.Close()
-	if copyErr != nil {
-		return "", copyErr
-	}
-	if closeErr != nil {
-		return "", closeErr
 	}
 	license, err := os.ReadFile(filepath.Join(e.Root, "core", "resources", "fonts", "LICENSE"))
 	if err != nil {
@@ -115,12 +88,11 @@ func (e Engine) BuildAndroidProduction(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if err := writeJSON(filepath.Join(prepared, "manifest.json"), map[string]any{
-		"name": "BYR Client", "version": version, "versionCode": versionCode,
-		"target": "android/arm64", "framework": "gio", "stage": "android-preview",
+		"name": "BYR Client", "version": version, "versionCode": code,
+		"target": "android/arm64", "framework": "kotlin-compose", "stage": "android-preview",
 		"production": true, "deviceTested": false, "signing": "debug",
-		"minSdk": 24, "targetSdk": 34, "applicationId": "cn.byr.bbs.byrclient",
-		"artifact": artifact, "sha256": hex.EncodeToString(digest.Sum(nil)),
-		"packagedAt": time.Now().UTC().Format(time.RFC3339),
+		"minSdk": 24, "targetSdk": 36, "applicationId": "cn.byr.bbs.byrclient",
+		"artifact": artifact, "sha256": digest, "packagedAt": time.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
 		return "", err
 	}
@@ -131,13 +103,48 @@ func (e Engine) BuildAndroidProduction(ctx context.Context) (string, error) {
 	return destination, nil
 }
 
+func verifyAndroidAPK(path string) error {
+	archive, err := zip.OpenReader(path)
+	if err != nil {
+		return fmt.Errorf("read Gradle APK: %w", err)
+	}
+	defer archive.Close()
+	for _, required := range []string{"AndroidManifest.xml", "classes.dex", "lib/arm64-v8a/libgojni.so"} {
+		file, err := archive.Open(required)
+		if err != nil {
+			return fmt.Errorf("APK is missing %s: %w", required, err)
+		}
+		info, statErr := file.Stat()
+		closeErr := file.Close()
+		if err := errors.Join(statErr, closeErr); err != nil {
+			return err
+		}
+		if info.Size() == 0 {
+			return fmt.Errorf("APK entry %s is empty", required)
+		}
+	}
+	return nil
+}
+
+func copyAndroidAPK(source, destination string) error {
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	output, err := os.OpenFile(destination, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0644)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(output, input)
+	return errors.Join(copyErr, output.Close())
+}
+
 const (
-	defaultAndroidVersion     = "0.6.3"
-	defaultAndroidVersionCode = 60300
+	defaultAndroidVersion     = "0.6.4"
+	defaultAndroidVersionCode = 60400
 )
 
-// androidReleaseVersion lets CI stamp the release tag into the APK without
-// editing source files. Local builds keep the checked-in defaults.
 func androidReleaseVersion() (string, int, error) {
 	version := strings.TrimSpace(os.Getenv("BYR_ANDROID_VERSION"))
 	if version == "" {

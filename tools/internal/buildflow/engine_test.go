@@ -22,7 +22,6 @@ func fixture(t *testing.T) string {
 		"go.work": "go 1.27.4\n", "core/go.mod": "module example/core\ngo 1.25.6\n",
 		"apps/desktop/go.mod":          "module example/desktop\ngo 1.27.4\n",
 		"apps/desktop/mygo.json":       `{"name":"BYR Client","slug":"byr-client","version":"0.1.0","identifier":"cn.byr.bbs.byrclient"}`,
-		"apps/android/decision.json":   `{"status":"pending","selectedFramework":null,"candidates":["fyne","gio"],"productionModule":null}`,
 		"core/resources/fonts/LICENSE": "font license",
 	} {
 		writeFixture(t, filepath.Join(root, filepath.FromSlash(name)), body)
@@ -58,17 +57,17 @@ func TestModuleChecksDoNotUseWorkspaceDependencyResolution(t *testing.T) {
 	root := fixture(t)
 	var calls []string
 	engine := Engine{Root: root, Run: func(ctx context.Context, dir string, env map[string]string, name string, args ...string) error {
-		if env["GOWORK"] != "off" {
-			t.Fatal("module isolation missing")
-		}
 		relative, _ := filepath.Rel(root, dir)
 		relative = filepath.ToSlash(relative)
-		if relative == "apps/android/app" {
-			if !reflect.DeepEqual(args, []string{"run", "./internal/giofix", "test", "./...", "gioui.org/app"}) &&
-				!reflect.DeepEqual(args, []string{"run", "./internal/giofix", "vet", "./..."}) {
-				t.Fatalf("Android check must use patched Gio: %v", args)
+		if relative == "apps/android" {
+			if got := args[len(args)-2:]; !reflect.DeepEqual(got, []string{":app:testForumDebugUnitTest", ":app:lintForumDebug"}) {
+				t.Fatalf("unexpected Gradle check: %s %v", name, args)
 			}
-			args = args[2:4]
+			calls = append(calls, "apps/android:gradle")
+			return nil
+		}
+		if env["GOWORK"] != "off" {
+			t.Fatal("module isolation missing")
 		}
 		if name != "go" || len(args) != 2 || args[1] != "./..." {
 			t.Fatalf("unexpected check command: %s %v", name, args)
@@ -79,7 +78,7 @@ func TestModuleChecksDoNotUseWorkspaceDependencyResolution(t *testing.T) {
 	if err := engine.Check(context.Background(), "all"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"core:test", "core:vet", "tools:test", "tools:vet", "apps/desktop:test", "apps/desktop:vet", "apps/android/app:test", "apps/android/app:vet"}
+	want := []string{"core:test", "core:vet", "tools:test", "tools:vet", "apps/desktop:test", "apps/desktop:vet", "apps/android:gradle"}
 	if !reflect.DeepEqual(calls, want) {
 		t.Fatalf("commands: %v", calls)
 	}
@@ -123,24 +122,6 @@ func TestFailedCoreCheckDoesNotClaimSuccess(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "build", "checks", "android-arm64.json")); !os.IsNotExist(err) {
 		t.Fatal("published a false success report")
-	}
-}
-
-func TestPendingAndroidBuildDoesNotSelectOrDownloadAFramework(t *testing.T) {
-	root := fixture(t)
-	engine := Engine{Root: root, Run: func(context.Context, string, map[string]string, string, ...string) error {
-		t.Fatal("pending Android build ran a tool")
-		return nil
-	}}
-	if err := engine.BuildAndroid(); !errors.Is(err, ErrAndroidUndecided) {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(root, "dist")); !os.IsNotExist(err) {
-		t.Fatal("created a fake Android artifact")
-	}
-	writeFixture(t, filepath.Join(root, "apps", "android", "decision.json"), `{"status":"accepted","selectedFramework":"fyne","productionModule":"app"}`)
-	if err := engine.BuildAndroid(); err == nil || errors.Is(err, ErrAndroidUndecided) {
-		t.Fatal("a metadata edit incorrectly enabled a production build")
 	}
 }
 

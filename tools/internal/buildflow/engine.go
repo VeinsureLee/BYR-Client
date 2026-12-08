@@ -16,16 +16,6 @@ import (
 	"time"
 )
 
-var ErrAndroidUndecided = errors.New("Android UI framework is undecided; compare docs/客户端/安卓/界面框架选型.md before adding a production module; no APK was built")
-
-type AndroidDecision struct {
-	Status             string   `json:"status"`
-	SelectedFramework  *string  `json:"selectedFramework"`
-	Candidates         []string `json:"candidates"`
-	ProductionModule   *string  `json:"productionModule"`
-	EvaluationPriority []string `json:"evaluationPriority"`
-}
-
 // Engine is the build Facade over isolated modules, native MyGo packaging and
 // classified output. It never chooses the application's product workflows.
 type Engine struct {
@@ -35,24 +25,28 @@ type Engine struct {
 }
 
 func (e Engine) Check(ctx context.Context, scope string) error {
-	modules := map[string]string{"core": "core", "desktop": "apps/desktop", "android": "apps/android/app", "tools": "tools", "gio-probe": "apps/android/probes/gio"}
+	modules := map[string]string{"core": "core", "desktop": "apps/desktop", "tools": "tools"}
 	selected := []string{scope}
 	if scope == "all" {
 		selected = []string{"core", "tools", "desktop", "android"}
 	}
 	for _, name := range selected {
+		if name == "android" {
+			tasks := []string{":app:testForumDebugUnitTest", ":app:lintForumDebug"}
+			if e.Output != nil {
+				fmt.Fprintf(e.Output, "[android] Gradle %s\n", strings.Join(tasks, " "))
+			}
+			if err := e.runAndroidGradle(ctx, nil, tasks...); err != nil {
+				return err
+			}
+			continue
+		}
 		directory, ok := modules[name]
 		if !ok {
 			return fmt.Errorf("unknown check scope %q", scope)
 		}
 		for _, action := range []string{"test", "vet"} {
 			args := []string{action, "./..."}
-			if name == "android" {
-				if action == "test" {
-					args = append(args, "gioui.org/app")
-				}
-				args = append([]string{"run", "./internal/giofix"}, args...)
-			}
 			if e.Output != nil {
 				fmt.Fprintf(e.Output, "[%s] go %s\n", name, strings.Join(args, " "))
 			}
@@ -93,27 +87,6 @@ func (e Engine) CheckAndroidCore(ctx context.Context) (string, error) {
 		"checkedAt": time.Now().UTC().Format(time.RFC3339),
 	})
 	return path, err
-}
-
-func (e Engine) AndroidStatus() (AndroidDecision, error) {
-	var decision AndroidDecision
-	data, err := os.ReadFile(filepath.Join(e.Root, "apps", "android", "decision.json"))
-	if err != nil {
-		return decision, err
-	}
-	err = json.Unmarshal(data, &decision)
-	return decision, err
-}
-
-func (e Engine) BuildAndroid() error {
-	decision, err := e.AndroidStatus()
-	if err != nil {
-		return err
-	}
-	if decision.Status == "pending" && decision.SelectedFramework == nil && decision.ProductionModule == nil {
-		return ErrAndroidUndecided
-	}
-	return errors.New("Android decision requires an implemented and validated production module; editing decision.json alone cannot enable APK builds")
 }
 
 func (e Engine) RunDesktop(ctx context.Context) error {

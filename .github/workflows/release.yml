@@ -137,7 +137,7 @@ jobs:
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.work
-          cache-dependency-path: apps/android/app/go.sum
+          cache-dependency-path: apps/desktop/go.sum
       - name: Prepare Android toolchain
         run: |
           $ErrorActionPreference = 'Stop'
@@ -168,21 +168,8 @@ jobs:
           code=$((major * 10000 + minor * 100 + patch))
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "code=${code}" >> "$GITHUB_OUTPUT"
-          sed_inplace() {
-            if sed --version >/dev/null 2>&1; then
-              sed -i -E "$1" "$2"
-            else
-              sed -i '' -E "$1" "$2"
-            fi
-          }
-          sed_inplace "s/var version = \"[^\"]+\"/var version = \"${version}\"/" apps/android/app/main.go
-          if ! grep -q 'BYR_ANDROID_VERSION' tools/internal/buildflow/android_production.go; then
-            # Tags created before the buildflow read environment overrides still
-            # carry the version as constants; stamp those constants for CI.
-            sed_inplace "s/(-version\", \")[^\"]+(\")/\1${version}.${code}\2/" tools/internal/buildflow/android_production.go
-            sed_inplace "s/(\"version\": \")[^\"]+(\", \"versionCode\": )[0-9]+/\1${version}\2${code}/" tools/internal/buildflow/android_production.go
-          fi
-          grep -n 'var version' apps/android/app/main.go
+          # Gradle consumes these through BYR_ANDROID_VERSION/_CODE; no source
+          # files are rewritten, so the tagged tree stays reproducible.
       - name: Build Android APK
         env:
           BYR_ANDROID_VERSION: ${{ steps.version.outputs.version }}

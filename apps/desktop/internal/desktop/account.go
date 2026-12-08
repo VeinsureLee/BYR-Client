@@ -54,12 +54,12 @@ func profileFlag(value bool, yes, no string) string {
 	return no
 }
 
-func profileRow(c *ui.Context, field profileField) {
+func (a *App) profileRow(c *ui.Context, field profileField) {
 	if strings.TrimSpace(field.label) == "" || strings.TrimSpace(field.value) == "" {
 		return
 	}
 	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, field.label).FontSize(12).TextColor(c.Theme().TextMuted).MinWidth(100).MaxWidth(100)
+		ui.Text(c, field.label).FontSize(a.textSize(c, 12)).TextColor(c.Theme().TextMuted).MinWidth(100).MaxWidth(120)
 		ui.Text(c, field.value).Grow(1).MinWidth(0).MaxLines(2).Ellipsis("…").TextAlign(ui.End)
 	})
 }
@@ -73,13 +73,13 @@ func (a *App) userView(c *ui.Context) {
 				ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Start).Children(func() {
 					a.avatar(c, u, 72)
 					ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
-						ui.Text(c, u.DisplayName()).FontSize(22).Bold()
+						ui.Text(c, u.DisplayName()).FontSize(a.textSize(c, 22)).Bold()
 						meta := []string{}
 						if u.ID != "" {
 							meta = append(meta, "ID "+string(u.ID))
 						}
 						if len(meta) > 0 {
-							ui.Text(c, strings.Join(meta, " · ")).FontSize(12).TextColor(c.Theme().TextMuted)
+							ui.Text(c, strings.Join(meta, " · ")).FontSize(a.textSize(c, 12)).TextColor(c.Theme().TextMuted)
 						}
 						ui.Row(c).Wrap().Gap(6).Children(func() {
 							badge(c, fmt.Sprintf("发帖 %d", u.PostCount), c.Theme().Accent)
@@ -96,7 +96,7 @@ func (a *App) userView(c *ui.Context) {
 					})
 				})
 				for _, field := range userProfileFields(u) {
-					profileRow(c, field)
+					a.profileRow(c, field)
 				}
 				ui.Divider(c)
 				ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
@@ -156,8 +156,8 @@ func (a *App) historyView(c *ui.Context) {
 	entries := a.Core.RecentHistory()
 	ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			ui.Text(c, "最近阅读").FontSize(16).Bold()
-			ui.Textf(c, "保留最近 %d 条阅读记录", len(entries)).FontSize(12).TextColor(c.Theme().TextMuted)
+			ui.Text(c, "最近阅读").FontSize(a.textSize(c, 16)).Bold()
+			ui.Textf(c, "保留最近 %d 条阅读记录", len(entries)).FontSize(a.textSize(c, 12)).TextColor(c.Theme().TextMuted)
 		})
 		a.action(c, "清空阅读历史", "trash", destructive, a.requestClearHistory)
 	})
@@ -174,7 +174,7 @@ func (a *App) historyView(c *ui.Context) {
 					textLink(c, e.Title, func() {
 						a.navigate(Route{Page: "thread", Name: e.Board, ID: e.ID}, true)
 					}, a.busy)
-					ui.Text(c, e.Board).FontSize(12).TextColor(c.Theme().TextMuted)
+					ui.Text(c, e.Board).FontSize(a.textSize(c, 12)).TextColor(c.Theme().TextMuted)
 				})
 			}
 		})
@@ -237,7 +237,7 @@ func (a *App) blacklistView(c *ui.Context) {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 						ui.Text(c, u.DisplayName()).Bold().MaxLines(1).Ellipsis("…")
 						if u.ID != "" {
-							ui.Text(c, string(u.ID)).FontSize(11).TextColor(c.Theme().TextMuted)
+							ui.Text(c, string(u.ID)).FontSize(a.textSize(c, 12)).TextColor(c.Theme().TextMuted)
 						}
 					})
 					a.action(c, "移出黑名单", "close", destructive, func() {

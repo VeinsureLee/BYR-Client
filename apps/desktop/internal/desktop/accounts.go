@@ -88,6 +88,9 @@ func (a *App) resetAccountUI() {
 	a.mail = forum.Mail{}
 	a.contacts = nil
 	a.chat = nil
+	a.chatDraft = ""
+	a.chatDraftTarget = ""
+	a.chatSendUnknown = false
 	a.expandedMessages = make(map[string]bool)
 	a.expandedPosts = make(map[listKey]map[string]bool)
 	a.pinnedExpanded = make(map[listKey]bool)

@@ -17,18 +17,18 @@ import (
 
 const usage = `BYR Client development workspace
 
-  go run ./tools/dev check [--scope all|core|desktop|android|tools|gio-probe]
+  go run ./tools/dev check [--scope all|core|desktop|android|tools]
   go run ./tools/dev check android-core
   go run ./tools/dev run desktop
   go run ./tools/dev build desktop [--target windows/amd64] [--installer]
   go run ./tools/dev build android
-  go run ./tools/dev build android-probe [--framework gio]
+  go run ./tools/dev e2e android --serial <adb-serial> [--test Class#method] [--skip-build]
   go run ./tools/dev doctor
 
 Desktop output: dist/desktop/<os>-<arch>/{app/,*.zip,manifest.json}
-Android builds the selected Gio production module under dist/android/.
+Android packages the Kotlin/Compose application under dist/android/.
+e2e android starts the loopback fixture and runs each instrumentation case separately.
 check android-core cross-compiles shared library packages; it is not an APK build.
-android-probe writes a separate evaluation APK under dist/evaluation/android/gio/.
 `
 
 func main() {
@@ -36,9 +36,6 @@ func main() {
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		if errors.Is(err, buildflow.ErrAndroidUndecided) {
-			os.Exit(2)
-		}
 		os.Exit(1)
 	}
 }
@@ -63,7 +60,7 @@ func run(ctx context.Context, arguments []string) error {
 			return err
 		}
 		flags := flag.NewFlagSet("check", flag.ContinueOnError)
-		scope := flags.String("scope", "all", "all, core, desktop, android, tools or gio-probe")
+		scope := flags.String("scope", "all", "all, core, desktop, android or tools")
 		if err := flags.Parse(arguments[1:]); err != nil {
 			return err
 		}
@@ -90,21 +87,6 @@ func run(ctx context.Context, arguments []string) error {
 			}
 			return err
 		}
-		if arguments[1] == "android-probe" {
-			flags := flag.NewFlagSet("build android-probe", flag.ContinueOnError)
-			framework := flags.String("framework", "gio", "evaluation framework (currently gio)")
-			if err := flags.Parse(arguments[2:]); err != nil {
-				return err
-			}
-			if flags.NArg() != 0 {
-				return errors.New("unexpected probe build arguments")
-			}
-			path, err := engine.BuildAndroidProbe(ctx, *framework)
-			if err == nil {
-				fmt.Printf("Android evaluation APK packaged (not a production client): %s\n", path)
-			}
-			return err
-		}
 		if arguments[1] != "desktop" {
 			return errors.New("unknown build target")
 		}
@@ -127,22 +109,95 @@ func run(ctx context.Context, arguments []string) error {
 			return errors.New("usage: doctor")
 		}
 		return doctor(os.Stdout, engine)
+	case "e2e":
+		if len(arguments) < 2 || arguments[1] != "android" {
+			return errors.New("usage: e2e android --serial <adb-serial>")
+		}
+		return androidE2E(ctx, root, arguments[2:])
 	default:
 		return fmt.Errorf("unknown command %q\n%s", arguments[0], usage)
 	}
 }
 
-func doctor(output io.Writer, engine buildflow.Engine) error {
-	fmt.Fprintf(output, "Workspace: %s\nGo toolchain: %s\nDesktop: MyGo (apps/desktop/go.mod pins its version)\n", engine.Root, runtime.Version())
-	decision, err := engine.AndroidStatus()
-	if err != nil {
+type repeatedFlag []string
+
+func (r *repeatedFlag) String() string { return fmt.Sprint([]string(*r)) }
+
+func (r *repeatedFlag) Set(value string) error {
+	*r = append(*r, value)
+	return nil
+}
+
+// androidE2E delegates to the fixture, adb and evidence runner. Each test case
+// runs in its own instrumentation process and app state.
+func androidE2E(ctx context.Context, root string, arguments []string) error {
+	flags := flag.NewFlagSet("e2e android", flag.ContinueOnError)
+	serial := flags.String("serial", "", "adb serial; never inferred from other devices")
+	port := flags.Int("port", 17462, "fixture port")
+	skipBuild := flags.Bool("skip-build", false, "reuse existing E2E APKs")
+	output := flags.String("output", "", "evidence directory")
+	var tests repeatedFlag
+	flags.Var(&tests, "test", "Class#method; repeatable")
+	if err := flags.Parse(arguments); err != nil {
 		return err
 	}
-	fmt.Fprintf(output, "Android UI decision: %s\nCandidates: %v\n", decision.Status, decision.Candidates)
-	fmt.Fprintf(output, "Evaluation priority: %v (not a framework selection)\n", decision.EvaluationPriority)
+	if flags.NArg() != 0 || *serial == "" {
+		return errors.New("usage: e2e android --serial <adb-serial> [--test Class#method] [--skip-build]")
+	}
+	python, err := findPython()
+	if err != nil {
+		return errors.New("python is required to run the forum fixture")
+	}
+	command := []string{python, "-I", filepath.Join(root, "tools", "android", "run_e2e.py"), "--serial", *serial,
+		"--port", fmt.Sprint(*port)}
+	if *skipBuild {
+		command = append(command, "--skip-build")
+	}
+	if *output != "" {
+		command = append(command, "--output", *output)
+	}
+	for _, test := range tests {
+		command = append(command, "--test", test)
+	}
+	process := exec.CommandContext(ctx, command[0], command[1:]...)
+	process.Dir, process.Stdout, process.Stderr = root, os.Stdout, os.Stderr
+	return process.Run()
+}
+
+// findPython skips the Microsoft Store alias, which exists on PATH but exits
+// with an error instead of running Python.
+func findPython() (string, error) {
+	if value := os.Getenv("BYR_PYTHON"); value != "" {
+		return value, nil
+	}
+	for _, name := range []string{"python3", "python", "py"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		probe := exec.Command(path, "--version")
+		probe.Stdout, probe.Stderr = io.Discard, io.Discard
+		if probe.Run() == nil {
+			return path, nil
+		}
+	}
+	return "", errors.New("no working Python interpreter")
+}
+
+func doctor(output io.Writer, engine buildflow.Engine) error {
+	fmt.Fprintf(output, "Workspace: %s\nGo toolchain: %s\nDesktop: MyGo (apps/desktop/go.mod pins its version)\n", engine.Root, runtime.Version())
+	fmt.Fprintln(output, "Android: Kotlin/Compose and Gradle Wrapper (apps/android)")
 	sdk := os.Getenv("ANDROID_HOME")
 	if sdk == "" {
 		sdk = os.Getenv("ANDROID_SDK_ROOT")
+	}
+	if sdk == "" {
+		if adb, err := exec.LookPath("adb"); err == nil {
+			candidate := filepath.Dir(filepath.Dir(adb))
+			if _, err := os.Stat(filepath.Join(candidate, "platforms", "android-36", "android.jar")); err == nil {
+				sdk = candidate
+			}
+		}
 	}
 	if sdk == "" {
 		fmt.Fprintln(output, "Android SDK: set ANDROID_HOME when evaluating Android UI")

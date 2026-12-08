@@ -195,8 +195,9 @@ func (a *App) action(c *ui.Context, label, icon string, tone buttonTone, run fun
 }
 
 func badge(c *ui.Context, label string, color ui.Color) {
-	ui.Text(c, label).FontSize(11).TextColor(color).Padding(3, 7).
-		Background(c.Theme().Surface.Mix(color, .10)).Radius(5).SingleLine()
+	size := max(float32(12), c.Theme().FontSize*0.85)
+	ui.Text(c, label).FontSize(size).TextColor(color).Padding(3, 8).
+		Background(c.Theme().Surface.Mix(color, .12)).Radius(6).SingleLine()
 }
 
 func (a *App) avatar(c *ui.Context, u forum.User, size float32) {

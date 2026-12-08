@@ -1,2 +1,0 @@
-# Unified patch context deliberately begins with a space, including blank lines.
-ime.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab

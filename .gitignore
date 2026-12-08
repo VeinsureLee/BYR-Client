@@ -10,10 +10,13 @@
 *.apk
 *.aab
 *.aar
-/apps/android/app/internal/platform/.byr-media.jar
+/apps/android/.gradle/
+/apps/android/.kotlin/
 *.test
 *.out
 *.log
+__pycache__/
+*.pyc
 
 # Editor and local agent state.
 .idea/
