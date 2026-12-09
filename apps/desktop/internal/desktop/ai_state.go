@@ -5,11 +5,77 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/VeinsureLee/BYR-Client/core/application"
 	"github.com/VeinsureLee/BYR-Client/core/forum"
+	"github.com/egoist/mygo/ui"
 )
+
+const aiStreamFlushInterval = 30 * time.Millisecond
+
+type aiLiveSession struct {
+	localID        string
+	conversationID string
+	title          string
+	generation     uint64
+	messages       []aiUIMessage
+	assistantID    string
+	streaming      bool
+	cancel         context.CancelFunc
+	updatedAt      int64
+}
+
+type aiDeltaCoalescer struct {
+	flushMu sync.Mutex
+	mu      sync.Mutex
+	buf     strings.Builder
+	convID  string
+	timer   *time.Timer
+	flushed bool
+	onFlush func(convID, delta string)
+}
+
+func (c *aiDeltaCoalescer) Push(convID, delta string) {
+	if delta == "" {
+		return
+	}
+	c.mu.Lock()
+	if convID != "" {
+		c.convID = convID
+	}
+	c.buf.WriteString(delta)
+	if !c.flushed {
+		c.flushed = true
+		c.mu.Unlock()
+		c.Flush()
+		return
+	}
+	if c.timer == nil {
+		c.timer = time.AfterFunc(aiStreamFlushInterval, c.Flush)
+	}
+	c.mu.Unlock()
+}
+
+func (c *aiDeltaCoalescer) Flush() {
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
+	c.mu.Lock()
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+	if c.buf.Len() == 0 {
+		c.mu.Unlock()
+		return
+	}
+	out := c.buf.String()
+	id := c.convID
+	c.buf.Reset()
+	c.mu.Unlock()
+	c.onFlush(id, out)
+}
 
 type aiUITool struct {
 	Name    string
@@ -90,6 +156,12 @@ type aiState struct {
 	streaming          bool
 	streamCancel       context.CancelFunc
 	streamSerial       uint64
+	loadSerial         uint64
+	activeSession      *aiLiveSession
+	liveSessions       map[string]*aiLiveSession
+	chatScroll         ui.ScrollState
+	chatStickBottom    bool
+	chatScrollPending  bool
 	chatError          string
 	sidebarOpen        bool
 	sidebarUserToggled bool
@@ -111,6 +183,8 @@ type aiState struct {
 func newAIState() aiState {
 	return aiState{
 		sidebarOpen:       true,
+		chatStickBottom:   true,
+		liveSessions:      make(map[string]*aiLiveSession),
 		expandedTools:     make(map[string]bool),
 		expandedCitations: make(map[string]bool),
 		settingsDraft: aiSettingsDraft{
@@ -130,19 +204,106 @@ func newAIState() aiState {
 
 func (a *App) detachAIStream() {
 	// Detach UI from any currently streaming conversation without cancelling
-	// its background AskAI goroutine so the answer completes and saves cleanly.
+	// its background AskAI goroutine so the answer completes and can be
+	// seamlessly reattached if the user switches back.
+	a.ai.activeSession = nil
 	a.ai.streamCancel = nil
 	a.ai.streamSerial++
 	a.ai.streaming = false
 }
 
 func (a *App) cancelAIStream() {
-	if a.ai.streamCancel != nil {
+	if sess := a.ai.activeSession; sess != nil {
+		if sess.cancel != nil {
+			sess.cancel()
+			sess.cancel = nil
+		}
+		a.ai.activeSession = nil
+	} else if a.ai.streamCancel != nil {
 		a.ai.streamCancel()
-		a.ai.streamCancel = nil
 	}
+	a.ai.streamCancel = nil
 	a.ai.streamSerial++
 	a.ai.streaming = false
+}
+
+func (a *App) cancelAIStreamByID(conversationID string) {
+	if conversationID == "" {
+		return
+	}
+	if a.ai.activeSession != nil && a.ai.activeSession.conversationID == conversationID {
+		a.cancelAIStream()
+	}
+	if sess := a.ai.liveSessions[conversationID]; sess != nil {
+		if sess.cancel != nil {
+			sess.cancel()
+			sess.cancel = nil
+		}
+		delete(a.ai.liveSessions, conversationID)
+		delete(a.ai.liveSessions, sess.localID)
+	}
+}
+
+func (a *App) cancelAllAIStreams() {
+	a.cancelAIStream()
+	for k, sess := range a.ai.liveSessions {
+		if sess != nil && sess.cancel != nil {
+			sess.cancel()
+			sess.cancel = nil
+		}
+		delete(a.ai.liveSessions, k)
+	}
+}
+
+func (a *App) isAIConversationStreaming(conversationID string) bool {
+	if conversationID == "" {
+		return false
+	}
+	if a.ai.activeSession != nil && a.ai.activeSession.streaming && a.ai.activeSession.conversationID == conversationID {
+		return true
+	}
+	sess := a.ai.liveSessions[conversationID]
+	return sess != nil && sess.streaming
+}
+
+func (a *App) upsertLiveAIHistoryItem(sess *aiLiveSession) {
+	if sess == nil || sess.conversationID == "" || strings.TrimSpace(a.ai.historySearch) != "" {
+		return
+	}
+	for i := range a.ai.historyItems {
+		if a.ai.historyItems[i].ID == sess.conversationID {
+			a.ai.historyItems[i].UpdatedAt = sess.updatedAt
+			if a.ai.historyItems[i].Title == "" && sess.title != "" {
+				a.ai.historyItems[i].Title = sess.title
+			}
+			return
+		}
+	}
+	title := sess.title
+	if title == "" {
+		title = "新对话"
+	}
+	item := application.AIConversationSummary{
+		ID:           sess.conversationID,
+		Title:        title,
+		UpdatedAt:    sess.updatedAt,
+		MessageCount: len(sess.messages),
+	}
+	a.ai.historyItems = append([]application.AIConversationSummary{item}, a.ai.historyItems...)
+}
+
+func deriveDesktopAITitle(question string, quote *application.AIQuote) string {
+	q := strings.TrimSpace(strings.ReplaceAll(question, "\n", " "))
+	if q != "" {
+		if r := []rune(q); len(r) > 28 {
+			return string(r[:28])
+		}
+		return q
+	}
+	if quote != nil && strings.TrimSpace(quote.ThreadTitle) != "" {
+		return "关于《" + strings.TrimSpace(quote.ThreadTitle) + "》"
+	}
+	return "新对话"
 }
 
 func (a *App) selectAIProviderAsync(providerID string) {
@@ -180,7 +341,7 @@ func (a *App) cancelAllUserPostScans() {
 }
 
 func (a *App) resetAIForAccountSwitch() {
-	a.cancelAIStream()
+	a.cancelAllAIStreams()
 	a.cancelAllUserPostScans()
 	a.userPosts = make(map[string]*userPostsCache)
 	// Preserve device-global provider settings snapshot (non-secret) while wiping
@@ -332,6 +493,11 @@ func (a *App) refreshAIHistoryAsync() {
 				return
 			}
 			a.ai.historyItems = items
+			for _, sess := range a.ai.liveSessions {
+				if sess != nil && sess.streaming && sess.generation == gen {
+					a.upsertLiveAIHistoryItem(sess)
+				}
+			}
 		})
 	}()
 }
@@ -340,14 +506,34 @@ func (a *App) loadAIConversationByID(id string) {
 	if id == "" || a.closed || a.Core == nil {
 		return
 	}
-	a.detachAIStream()
 	gen := a.Core.SessionInfo().Generation
+	// Already viewing this live streaming conversation: keep it attached.
+	if a.ai.activeSession != nil && a.ai.activeSession.conversationID == id && a.ai.activeSession.generation == gen {
+		return
+	}
+	// Reattach seamlessly if this conversation is actively streaming in the background.
+	if sess := a.ai.liveSessions[id]; sess != nil && sess.streaming && sess.generation == gen {
+		a.ai.loadSerial++
+		a.ai.activeSession = sess
+		a.ai.conversationID = sess.conversationID
+		a.ai.messages = sess.messages
+		a.ai.streaming = true
+		a.ai.streamCancel = sess.cancel
+		a.ai.chatError = ""
+		a.ai.pendingQuote = nil
+		a.ai.chatStickBottom = true
+		a.ai.chatScrollPending = true
+		return
+	}
+	a.detachAIStream()
+	a.ai.loadSerial++
+	loadSerial := a.ai.loadSerial
 	a.ai.chatError = ""
 	a.ai.pendingQuote = nil
 	go func() {
 		conv, err := a.Core.LoadAIConversation(a.ctx, id)
 		a.update(func() {
-			if a.closed || a.Core.SessionInfo().Generation != gen {
+			if a.closed || a.Core.SessionInfo().Generation != gen || loadSerial != a.ai.loadSerial {
 				return
 			}
 			if err != nil {
@@ -356,29 +542,36 @@ func (a *App) loadAIConversationByID(id string) {
 			}
 			a.ai.conversationID = conv.ID
 			a.ai.messages = convToUIMessages(conv.Messages)
+			a.ai.chatScroll.Y = 0
+			a.ai.chatStickBottom = true
+			a.ai.chatScrollPending = true
 		})
 	}()
 }
 
 func (a *App) startNewAIChat() {
 	a.detachAIStream()
+	a.ai.loadSerial++
 	a.ai.conversationID = ""
 	a.ai.messages = nil
 	a.ai.pendingQuote = nil
 	a.ai.chatError = ""
+	a.ai.chatScroll.Y = 0
+	a.ai.chatStickBottom = true
+	a.ai.chatScrollPending = false
 	a.ai.expandedTools = make(map[string]bool)
 	a.ai.expandedCitations = make(map[string]bool)
 }
 
 func (a *App) openAIWithQuote(quote application.AIQuote) {
-	a.detachAIStream()
+	if a.route.Page != "search" && !a.navigate(Route{Page: "search"}, true) {
+		return
+	}
+	a.switchSearchMode("ai")
+	a.startNewAIChat()
+	a.ai.input = ""
 	q := quote
 	a.ai.pendingQuote = &q
-	a.ai.chatError = ""
-	a.searchMode = "ai"
-	if a.route.Page != "search" {
-		a.navigate(Route{Page: "search"}, true)
-	}
 	if !a.ai.settingsLoaded {
 		a.refreshAISettingsAsync()
 	}
@@ -431,95 +624,168 @@ func (a *App) sendAIQuestion(raw string) {
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.ai.streamCancel = cancel
 	a.ai.streamSerial++
-	serial := a.ai.streamSerial
+	a.ai.loadSerial++
 	a.ai.streaming = true
+	a.ai.chatStickBottom = true
+	a.ai.chatScrollPending = true
+
+	if a.ai.liveSessions == nil {
+		a.ai.liveSessions = make(map[string]*aiLiveSession)
+	}
+	sess := &aiLiveSession{
+		localID:        assistantID,
+		conversationID: a.ai.conversationID,
+		title:          deriveDesktopAITitle(question, quote),
+		generation:     gen,
+		messages:       a.ai.messages,
+		assistantID:    assistantID,
+		streaming:      true,
+		cancel:         cancel,
+		updatedAt:      time.Now().UnixMilli(),
+	}
+	a.ai.activeSession = sess
+	a.ai.liveSessions[sess.localID] = sess
+	if sess.conversationID != "" {
+		a.ai.liveSessions[sess.conversationID] = sess
+	}
 
 	updateAssistant := func(fn func(*aiUIMessage)) {
-		for i := len(a.ai.messages) - 1; i >= 0; i-- {
-			if a.ai.messages[i].ID == assistantID {
-				fn(&a.ai.messages[i])
+		for i := len(sess.messages) - 1; i >= 0; i-- {
+			if sess.messages[i].ID == assistantID {
+				fn(&sess.messages[i])
 				return
 			}
 		}
 	}
 
-	go func() {
-		conv, err := a.Core.AskAI(ctx, req, func(ev application.AIEvent) {
-			a.update(func() {
-				if a.closed || serial != a.ai.streamSerial || a.Core.SessionInfo().Generation != gen {
-					return
-				}
-				if ev.ConversationID != "" {
-					a.ai.conversationID = ev.ConversationID
-				}
-				switch ev.Type {
-				case "delta":
-					if ev.Delta != "" {
-						updateAssistant(func(m *aiUIMessage) { m.Content += ev.Delta })
-					}
-				case "reset_content":
-					updateAssistant(func(m *aiUIMessage) { m.Content = "" })
-				case "tool_start":
-					if ev.Tool != nil {
-						t := aiUITool{Name: ev.Tool.Name, Label: ev.Tool.Label, Running: true}
-						updateAssistant(func(m *aiUIMessage) { m.Tools = append(m.Tools, t) })
-					}
-				case "tool_done":
-					if ev.Tool != nil {
-						done := aiUITool{
-							Name:    ev.Tool.Name,
-							Label:   ev.Tool.Label,
-							Summary: ev.Tool.Summary,
-							Running: false,
-							Failed:  ev.Tool.Failed,
-						}
-						updateAssistant(func(m *aiUIMessage) {
-							for i := len(m.Tools) - 1; i >= 0; i-- {
-								if m.Tools[i].Running && (m.Tools[i].Label == done.Label || m.Tools[i].Name == done.Name) {
-									m.Tools[i] = done
-									return
-								}
-							}
-							m.Tools = append(m.Tools, done)
-						})
-					}
-				case "citations":
-					if len(ev.Citations) > 0 {
-						cites := append([]application.AICitation(nil), ev.Citations...)
-						updateAssistant(func(m *aiUIMessage) { m.Citations = cites })
-					}
-				case "done":
-					updateAssistant(func(m *aiUIMessage) {
-						if ev.Message != nil && strings.TrimSpace(ev.Message.Content) != "" {
-							m.Content = ev.Message.Content
-						}
-						if len(ev.Citations) > 0 {
-							m.Citations = append([]application.AICitation(nil), ev.Citations...)
-						}
-						m.Streaming = false
-					})
-				case "error":
-					if ev.Error != "" {
-						updateAssistant(func(m *aiUIMessage) {
-							m.Streaming = false
-							m.Error = ev.Error
-						})
-					}
-				}
-			})
-		})
+	bindConvID := func(id string) {
+		if id == "" || sess.conversationID == id {
+			return
+		}
+		if sess.conversationID != "" && a.ai.liveSessions[sess.conversationID] == sess {
+			delete(a.ai.liveSessions, sess.conversationID)
+		}
+		sess.conversationID = id
+		if sess.streaming {
+			a.ai.liveSessions[id] = sess
+		}
+		a.upsertLiveAIHistoryItem(sess)
+	}
+
+	syncActiveView := func() {
+		if a.ai.activeSession != sess {
+			return
+		}
+		if sess.conversationID != "" {
+			a.ai.conversationID = sess.conversationID
+		}
+		a.ai.messages = sess.messages
+	}
+
+	applyEvent := func(ev application.AIEvent) {
 		a.update(func() {
 			if a.closed || a.Core.SessionInfo().Generation != gen {
 				return
 			}
-			if serial != a.ai.streamSerial {
-				// Detached background stream finished: refresh history list so
-				// the completed conversation is immediately visible.
-				a.refreshAIHistoryAsync()
+			sess.updatedAt = time.Now().UnixMilli()
+			if ev.ConversationID != "" {
+				bindConvID(ev.ConversationID)
+			}
+			if ev.Title != "" && sess.title == "" {
+				sess.title = ev.Title
+			}
+			switch ev.Type {
+			case "delta":
+				if ev.Delta != "" {
+					updateAssistant(func(m *aiUIMessage) { m.Content += ev.Delta })
+				}
+			case "reset_content":
+				updateAssistant(func(m *aiUIMessage) { m.Content = "" })
+			case "tool_start":
+				if ev.Tool != nil {
+					t := aiUITool{Name: ev.Tool.Name, Label: ev.Tool.Label, Running: true}
+					updateAssistant(func(m *aiUIMessage) { m.Tools = append(m.Tools, t) })
+				}
+			case "tool_done":
+				if ev.Tool != nil {
+					done := aiUITool{
+						Name:    ev.Tool.Name,
+						Label:   ev.Tool.Label,
+						Summary: ev.Tool.Summary,
+						Running: false,
+						Failed:  ev.Tool.Failed,
+					}
+					updateAssistant(func(m *aiUIMessage) {
+						for i := len(m.Tools) - 1; i >= 0; i-- {
+							if m.Tools[i].Running && (m.Tools[i].Label == done.Label || m.Tools[i].Name == done.Name) {
+								m.Tools[i] = done
+								return
+							}
+						}
+						m.Tools = append(m.Tools, done)
+					})
+				}
+			case "citations":
+				if len(ev.Citations) > 0 {
+					cites := append([]application.AICitation(nil), ev.Citations...)
+					updateAssistant(func(m *aiUIMessage) { m.Citations = cites })
+				}
+			case "done":
+				updateAssistant(func(m *aiUIMessage) {
+					if ev.Message != nil && strings.TrimSpace(ev.Message.Content) != "" {
+						m.Content = ev.Message.Content
+					}
+					if len(ev.Citations) > 0 {
+						m.Citations = append([]application.AICitation(nil), ev.Citations...)
+					}
+					m.Streaming = false
+				})
+			case "error":
+				if ev.Error != "" {
+					updateAssistant(func(m *aiUIMessage) {
+						m.Streaming = false
+						m.Error = ev.Error
+					})
+				}
+			}
+			syncActiveView()
+		})
+	}
+
+	coalescer := &aiDeltaCoalescer{
+		onFlush: func(convID, delta string) {
+			applyEvent(application.AIEvent{
+				Type:           "delta",
+				ConversationID: convID,
+				Delta:          delta,
+			})
+		},
+	}
+
+	go func() {
+		conv, err := a.Core.AskAI(ctx, req, func(ev application.AIEvent) {
+			if ev.Type == "delta" {
+				coalescer.Push(ev.ConversationID, ev.Delta)
 				return
 			}
-			a.ai.streaming = false
-			a.ai.streamCancel = nil
+			coalescer.Flush()
+			applyEvent(ev)
+		})
+		coalescer.Flush()
+		a.update(func() {
+			if a.closed || a.Core.SessionInfo().Generation != gen {
+				return
+			}
+			sess.streaming = false
+			sess.cancel = nil
+			sess.updatedAt = time.Now().UnixMilli()
+			if conv.ID != "" {
+				bindConvID(conv.ID)
+			}
+			delete(a.ai.liveSessions, sess.localID)
+			if sess.conversationID != "" && a.ai.liveSessions[sess.conversationID] == sess {
+				delete(a.ai.liveSessions, sess.conversationID)
+			}
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
 					updateAssistant(func(m *aiUIMessage) {
@@ -536,16 +802,22 @@ func (a *App) sendAIQuestion(raw string) {
 						m.Error = err.Error()
 					})
 				}
-				a.refreshAIHistoryAsync()
-				return
-			}
-			if conv.ID != "" {
-				a.ai.conversationID = conv.ID
-			}
-			if len(conv.Messages) > 0 {
-				a.ai.messages = convToUIMessages(conv.Messages)
+			} else if len(conv.Messages) > 0 {
+				sess.messages = convToUIMessages(conv.Messages)
 			} else {
 				updateAssistant(func(m *aiUIMessage) { m.Streaming = false })
+			}
+			if a.ai.activeSession == sess {
+				a.ai.streaming = false
+				a.ai.streamCancel = nil
+				a.ai.activeSession = nil
+				if conv.ID != "" {
+					a.ai.conversationID = conv.ID
+				}
+				a.ai.messages = sess.messages
+				if a.ai.chatStickBottom && (a.ai.chatScroll.MaxY <= 0 || a.ai.chatScroll.Y >= a.ai.chatScroll.MaxY-48) {
+					a.ai.chatScrollPending = true
+				}
 			}
 			a.refreshAIHistoryAsync()
 		})

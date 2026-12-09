@@ -164,6 +164,8 @@ func (c *Client) ChatStream(
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream, application/json")
+	httpReq.Header.Set("Cache-Control", "no-cache")
+	httpReq.Header.Set("Accept-Encoding", "identity")
 	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 
 	resp, err := c.http.Do(httpReq)

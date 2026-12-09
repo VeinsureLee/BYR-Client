@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -97,11 +98,19 @@ func (a *App) aiHistorySidebar(c *ui.Context, width float32) {
 							btn.Background(c.Theme().SurfaceHover)
 						}
 						btn.Children(func() {
-							t := ui.Text(c, title).FontSize(a.textSize(c, 13)).MaxLines(1).Ellipsis("…")
-							if active {
-								t.Bold()
-							}
-							if entry.UpdatedAt > 0 {
+							streaming := a.isAIConversationStreaming(entry.ID)
+							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+								if streaming {
+									ui.Spinner(c).Size(12, 12)
+								}
+								t := ui.Text(c, title).FontSize(a.textSize(c, 13)).Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…")
+								if active {
+									t.Bold()
+								}
+							})
+							if streaming {
+								ui.Text(c, "生成中…").FontSize(11).TextColor(c.Theme().Accent).SingleLine()
+							} else if entry.UpdatedAt > 0 {
 								ts := time.UnixMilli(entry.UpdatedAt).Format("01-02 15:04")
 								ui.Text(c, ts).FontSize(11).TextColor(c.Theme().TextMuted).SingleLine()
 							}
@@ -120,6 +129,7 @@ func (a *App) aiHistorySidebar(c *ui.Context, width float32) {
 							a.confirm = &confirmation{
 								text: "删除历史对话「" + title + "」？",
 								run: func() {
+									a.cancelAIStreamByID(id)
 									a.run("删除历史对话", func(ctx context.Context) (func(), error) {
 										err := a.Core.DeleteAIConversation(ctx, id)
 										return func() {
@@ -207,8 +217,27 @@ func (a *App) aiChatStage(c *ui.Context, sidebarVisible bool) {
 			})
 		}
 
-		// Scrollable messages list
-		ui.Scroll(c.Key("ai-chat-messages")).FillWidth().Grow(1).Children(func() {
+		// Scrollable messages list (follows bottom while streaming unless user scrolled up)
+		if a.ai.chatScrollPending {
+			a.ai.chatScroll.Y = math.MaxFloat32
+			a.ai.chatScrollPending = false
+			a.ai.chatStickBottom = true
+		} else {
+			if a.ai.chatScroll.MaxY > 0 {
+				if a.ai.chatScroll.Y < a.ai.chatScroll.MaxY-48 {
+					a.ai.chatStickBottom = false
+				} else if a.ai.chatScroll.Y >= a.ai.chatScroll.MaxY-24 {
+					a.ai.chatStickBottom = true
+				}
+			}
+			if a.ai.streaming && a.ai.chatStickBottom {
+				a.ai.chatScroll.Y = math.MaxFloat32
+			}
+		}
+		if a.ai.streaming {
+			c.After(120 * time.Millisecond)
+		}
+		ui.Scroll(c.Key("ai-chat-messages")).FillWidth().Grow(1).TrackScroll(&a.ai.chatScroll).Children(func() {
 			ui.Column(c).FillWidth().Gap(12).Padding(2, 4).Children(func() {
 				if !a.ai.settings.Configured && len(a.ai.messages) == 0 {
 					a.aiUnconfiguredCard(c)
@@ -412,6 +441,12 @@ func (a *App) aiAssistantBubble(c *ui.Context, msg aiUIMessage, linkCtx aiLinkCo
 		// Markdown body or thinking spinner
 		if strings.TrimSpace(msg.Content) != "" {
 			a.renderAIMarkdown(c, msg.ID, msg.Content, linkCtx)
+			if msg.Streaming {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Spinner(c).Size(12, 12)
+					ui.Text(c, "正在流式输出…").FontSize(11).TextColor(c.Theme().TextMuted)
+				})
+			}
 		} else if msg.Streaming {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Spinner(c).Size(16, 16)

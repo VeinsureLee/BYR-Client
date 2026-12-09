@@ -219,17 +219,36 @@ func TestDesktopAIChatStreamingToolsMarkdownAndHistory(t *testing.T) {
 func TestDesktopFloorProfileAskAIQuickReplyAndSequentialUserPosts(t *testing.T) {
 	h := newAIHarness(t, nil)
 	h.login()
+	if _, err := h.app.Core.SaveAIProvider(context.Background(), application.SaveAIProviderRequest{
+		Provider: "kimi", APIKey: "sk-quote-test-1111", SetActive: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
 
-	// 1. Thread floor Ask AI quotes the floor into AI chat
+	// Seed an existing AI conversation so Ask AI must start a fresh conversation rather than reusing it.
+	h.app.ai.conversationID = "conv_old_existing"
+	h.app.ai.messages = []aiUIMessage{
+		{ID: "old-u", Role: "user", Content: "旧对话提问"},
+		{ID: "old-a", Role: "assistant", Content: "旧对话回答"},
+	}
+	h.app.ai.input = "旧草稿"
+
+	// 1. Thread floor Ask AI starts a fresh conversation with the quoted floor
 	h.goTo(Route{Page: "thread", Name: "Go", ID: "42", Number: 1})
 	h.click("问 AI")
+	h.waitFor(func() bool { return h.app.ai.settingsLoaded && h.app.ai.settings.Configured })
+	h.view.Frame()
 	if h.app.route.Page != "search" || h.app.searchMode != "ai" || h.app.ai.pendingQuote == nil {
 		t.Fatalf("floor Ask AI state = route:%+v mode:%q quote:%+v", h.app.route, h.app.searchMode, h.app.ai.pendingQuote)
+	}
+	if h.app.ai.conversationID != "" || len(h.app.ai.messages) != 0 || h.app.ai.input != "" {
+		t.Fatalf("floor Ask AI did not open a fresh conversation: convID=%q msgs=%d input=%q", h.app.ai.conversationID, len(h.app.ai.messages), h.app.ai.input)
 	}
 	if h.app.ai.pendingQuote.Kind != "floor" || h.app.ai.pendingQuote.ThreadID != "42" {
 		t.Fatalf("unexpected floor quote: %+v", h.app.ai.pendingQuote)
 	}
 	h.has("引用 #1")
+	h.has("已引用帖子楼层")
 
 	// 2. Thread inline quick reply submits POST /open/article/Go/post.json
 	h.goTo(Route{Page: "thread", Name: "Go", ID: "42", Number: 1})
@@ -257,11 +276,18 @@ func TestDesktopFloorProfileAskAIQuickReplyAndSequentialUserPosts(t *testing.T) 
 	h.has("Bob 在 CS 版的帖子")
 	h.has("更新历史发帖")
 
+	// Seed another existing conversation before profile Ask AI
+	h.app.ai.conversationID = "conv_old_profile"
+	h.app.ai.messages = []aiUIMessage{{ID: "old-u2", Role: "user", Content: "另一条旧对话"}}
 	h.click("问 AI")
 	if h.app.route.Page != "search" || h.app.searchMode != "ai" || h.app.ai.pendingQuote == nil || h.app.ai.pendingQuote.Kind != "user" {
 		t.Fatalf("profile Ask AI state = route:%+v mode:%q quote:%+v", h.app.route, h.app.searchMode, h.app.ai.pendingQuote)
 	}
+	if h.app.ai.conversationID != "" || len(h.app.ai.messages) != 0 {
+		t.Fatalf("profile Ask AI did not open a fresh conversation: convID=%q msgs=%d", h.app.ai.conversationID, len(h.app.ai.messages))
+	}
 	h.has("引用用户：Bob")
+	h.has("已引用该用户资料")
 
 	// 4. Profile "发私信" opens chat view directly with clickable avatar
 	h.goTo(Route{Page: "user", Name: "bob"})
@@ -334,4 +360,85 @@ func TestDesktopAIRemembersLastProviderAndKeepsDetachedStreamAlive(t *testing.T)
 		conv, err := h.app.Core.LoadAIConversation(context.Background(), items[0].ID)
 		return err == nil && len(conv.Messages) == 2 && strings.Contains(conv.Messages[1].Content, "后台会话正常完成并保存")
 	})
+}
+
+func TestDesktopAIIncrementalStreamingAndLiveSessionReattach(t *testing.T) {
+	pr, pw := io.Pipe()
+	var gotAcceptEncoding, gotCacheControl string
+	fakeLLM := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		gotAcceptEncoding = req.Header.Get("Accept-Encoding")
+		gotCacheControl = req.Header.Get("Cache-Control")
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       pr,
+		}, nil
+	})
+	h := newAIHarness(t, fakeLLM)
+	h.login()
+	if _, err := h.app.Core.SaveAIProvider(context.Background(), application.SaveAIProviderRequest{
+		Provider: "kimi", APIKey: "sk-kimi-stream-1111", SetActive: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	h.goTo(Route{Page: "search"})
+	h.click("AI 搜索")
+	h.waitFor(func() bool { return h.app.ai.settingsLoaded && h.app.ai.settings.Configured })
+
+	h.typeIn("AI 提问输入框", "流式重连测试")
+	h.click("发送提问")
+	h.waitFor(func() bool { return h.app.ai.streaming && h.app.ai.conversationID != "" })
+	convID := h.app.ai.conversationID
+
+	// Chunk 1 arrives: must render immediately while still streaming, without clicks.
+	go func() {
+		_, _ = io.WriteString(pw, "data: {\"choices\":[{\"delta\":{\"content\":\"第一段流式内容\"}}]}\n\n")
+	}()
+	h.waitFor(func() bool {
+		return len(h.app.ai.messages) == 2 && strings.Contains(h.app.ai.messages[1].Content, "第一段流式内容") && h.app.ai.streaming
+	})
+	h.view.Frame()
+	h.has("第一段流式内容")
+	h.has("正在流式输出…")
+
+	// Detach by switching to a new chat while chunk 2 arrives in the background.
+	h.app.startNewAIChat()
+	if h.app.ai.streaming {
+		t.Fatalf("detached new chat should not be streaming")
+	}
+	go func() {
+		_, _ = io.WriteString(pw, "data: {\"choices\":[{\"delta\":{\"content\":\"，第二段后台内容\"}}]}\n\n")
+	}()
+	h.waitFor(func() bool {
+		sess := h.app.ai.liveSessions[convID]
+		return sess != nil && len(sess.messages) == 2 && strings.Contains(sess.messages[1].Content, "第二段后台内容")
+	})
+
+	// Reattach by selecting the streaming conversation in the sidebar.
+	h.app.loadAIConversationByID(convID)
+	if !h.app.ai.streaming || h.app.ai.conversationID != convID {
+		t.Fatalf("reattached session state = streaming:%v convID:%q, want streaming:true convID:%q", h.app.ai.streaming, h.app.ai.conversationID, convID)
+	}
+	h.view.Frame()
+	h.has("第一段流式内容，第二段后台内容")
+
+	// Chunk 3 arrives after reattach: must stream live into the UI without another click.
+	go func() {
+		_, _ = io.WriteString(pw, "data: {\"choices\":[{\"delta\":{\"content\":\"，第三段实时续传\"}}]}\n\n")
+		time.Sleep(45 * time.Millisecond)
+		_, _ = io.WriteString(pw, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = io.WriteString(pw, "data: [DONE]\n\n")
+		_ = pw.Close()
+	}()
+	h.waitFor(func() bool {
+		return len(h.app.ai.messages) == 2 && strings.Contains(h.app.ai.messages[1].Content, "第三段实时续传")
+	})
+	h.waitFor(func() bool { return !h.app.ai.streaming })
+	h.view.Frame()
+	h.has("第一段流式内容，第二段后台内容，第三段实时续传")
+
+	if gotAcceptEncoding != "identity" || gotCacheControl != "no-cache" {
+		t.Fatalf("SSE headers = Accept-Encoding:%q Cache-Control:%q, want identity / no-cache", gotAcceptEncoding, gotCacheControl)
+	}
 }

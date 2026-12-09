@@ -184,7 +184,7 @@ func (a *App) Close() {
 		a.cancel()
 	}
 	a.cancelThreadPreflight()
-	a.cancelAIStream()
+	a.cancelAllAIStreams()
 	a.cancelAllUserPostScans()
 	a.saveDraft()
 	a.clearImages()
