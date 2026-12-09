@@ -192,7 +192,7 @@ internal fun AiWelcomeCard(pendingQuote: FloorQuotePayload?, onPickPrompt: (Stri
                         when {
                             pendingQuote?.kind == "user" -> "已引用该用户资料，可直接提问或查其发帖"
                             pendingQuote != null -> "已引用帖子楼层，可直接提问或结合整帖分析"
-                            else -> "向右轻滑呼出历史与记忆 · 上拖输入框呼出导航栏"
+                            else -> "顶部下滑呼出历史与记忆 · 上拖输入框呼出导航栏"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

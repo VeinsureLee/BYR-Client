@@ -42,6 +42,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,11 +54,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,31 +96,50 @@ internal fun AgentHistoryDrawerOverlay(
     onRequestClearAll: () -> Unit,
     open: (Route) -> Unit,
 ) {
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
     val historyListState = rememberLazyListState()
-    var overscrollingClose by remember { mutableStateOf(false) }
-    val closeScrollConnection = remember(historyListState) {
+    val closePullThresholdPx = with(density) { 64.dp.toPx() }
+    val closePullMaxPx = with(density) { 110.dp.toPx() }
+    var bottomPullUpPx by remember { mutableFloatStateOf(0f) }
+    var bottomPullHapticFired by remember { mutableStateOf(false) }
+    // Track bottom overscroll locally without translating the LazyColumn's own
+    // parent during scroll (avoiding pointer-coordinate feedback jitter).
+    val closeScrollConnection = remember(historyListState, closePullThresholdPx, closePullMaxPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && overscrollingClose && available.y > 0f) {
-                    onDragUpDelta(available.y)
-                    return Offset(0f, available.y)
+                if (source == NestedScrollSource.UserInput && bottomPullUpPx > 0f && available.y > 0f) {
+                    val maxConsume = bottomPullUpPx / 0.52f
+                    val consumeY = available.y.coerceAtMost(maxConsume)
+                    val next = (bottomPullUpPx - consumeY * 0.52f).coerceAtLeast(0f)
+                    if (next < closePullThresholdPx) bottomPullHapticFired = false
+                    bottomPullUpPx = next
+                    return Offset(0f, consumeY)
                 }
                 return Offset.Zero
             }
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y < -0.5f && !historyListState.canScrollForward) {
-                    overscrollingClose = true
-                    onDragUpDelta(available.y)
+                    val next = (bottomPullUpPx - available.y * 0.52f).coerceAtMost(closePullMaxPx)
+                    if (next >= closePullThresholdPx && !bottomPullHapticFired) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        bottomPullHapticFired = true
+                    } else if (next < closePullThresholdPx) {
+                        bottomPullHapticFired = false
+                    }
+                    bottomPullUpPx = next
                     return Offset(0f, available.y)
                 }
                 return Offset.Zero
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (overscrollingClose) {
-                    overscrollingClose = false
-                    onDragUpRelease(available.y)
+                if (bottomPullUpPx > 0f) {
+                    val shouldClose = bottomPullUpPx >= closePullThresholdPx
+                    bottomPullUpPx = 0f
+                    bottomPullHapticFired = false
+                    if (shouldClose) onClose()
                     return available
                 }
                 return Velocity.Zero
@@ -127,17 +150,20 @@ internal fun AgentHistoryDrawerOverlay(
     val slideDistance = viewportHeightPx.coerceAtLeast(1f)
     val topGlow = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
 
-    Surface(
-        color = MaterialTheme.colorScheme.background,
-        contentColor = MaterialTheme.colorScheme.onBackground,
-        shadowElevation = 6.dp,
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                translationY = -slideDistance * (1f - progress)
-            }
-            .testTag("ai-history-drawer"),
-    ) {
+    // Stationary outer container so bottom-handle drag deltas stay in root
+    // coordinates while the visual Surface translates smoothly upward.
+    Box(Modifier.fillMaxSize()) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = -slideDistance * (1f - progress)
+                }
+                .testTag("ai-history-drawer"),
+        ) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -432,54 +458,12 @@ internal fun AgentHistoryDrawerOverlay(
                     }
                 }
 
-                // Bottom swipe-up handle bar to glide back to chat
+                // Bottom visual handle bar (touch tracking lives on stationary sibling below)
+                val readyToClose = bottomPullUpPx >= closePullThresholdPx
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .pointerInput(Unit) {
-                            val slop = viewConfiguration.touchSlop
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                var last = down.position
-                                var lastTime = down.uptimeMillis
-                                var travelY = 0f
-                                var travelX = 0f
-                                var dragging = false
-                                var velocityY = 0f
-                                while (true) {
-                                    val ev = awaitPointerEvent(PointerEventPass.Main)
-                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!ch.pressed) {
-                                        if (dragging) {
-                                            ch.consume()
-                                            onDragUpRelease(velocityY)
-                                        } else if (abs(travelX) <= slop && abs(travelY) <= slop) {
-                                            onClose()
-                                        }
-                                        break
-                                    }
-                                    val dy = ch.position.y - last.y
-                                    val dx = ch.position.x - last.x
-                                    val dt = (ch.uptimeMillis - lastTime).coerceAtLeast(1L)
-                                    if (abs(dy) > 0.1f) {
-                                        val instVy = (dy / dt.toFloat()) * 1000f // px / sec
-                                        velocityY = if (velocityY == 0f) instVy else velocityY * 0.45f + instVy * 0.55f
-                                    }
-                                    last = ch.position
-                                    lastTime = ch.uptimeMillis
-                                    travelY += dy
-                                    travelX += dx
-                                    if (!dragging && abs(travelY) > slop && abs(travelY) > abs(travelX)) {
-                                        dragging = true
-                                    }
-                                    if (dragging) {
-                                        ch.consume()
-                                        onDragUpDelta(dy)
-                                    }
-                                }
-                            }
-                        }
                         .padding(vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -489,16 +473,80 @@ internal fun AgentHistoryDrawerOverlay(
                             .width(38.dp)
                             .height(4.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(MaterialTheme.colorScheme.outlineVariant),
+                            .background(
+                                if (readyToClose) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outlineVariant,
+                            ),
                     )
                     Text(
-                        "上滑或点击返回对话",
+                        if (readyToClose) "松手返回对话" else "上滑或点击返回对话",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (readyToClose) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
         }
+        }
+
+        // Stationary bottom drag-up hitbox aligned with the handle bar so vertical
+        // drag deltas never oscillate as the Surface glides upward.
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(52.dp)
+                .pointerInput(Unit) {
+                    val slop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var last = down.position
+                        var lastTime = down.uptimeMillis
+                        var travelY = 0f
+                        var travelX = 0f
+                        var dragging = false
+                        var released = false
+                        var velocityY = 0f
+                        try {
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Main)
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) {
+                                    released = true
+                                    if (dragging) {
+                                        ch.consume()
+                                        onDragUpRelease(velocityY)
+                                    } else if (abs(travelX) <= slop && abs(travelY) <= slop) {
+                                        onClose()
+                                    }
+                                    break
+                                }
+                                val dy = ch.position.y - last.y
+                                val dx = ch.position.x - last.x
+                                val dt = (ch.uptimeMillis - lastTime).coerceAtLeast(1L)
+                                if (abs(dy) > 0.1f) {
+                                    val instVy = (dy / dt.toFloat()) * 1000f
+                                    velocityY = if (velocityY == 0f) instVy else velocityY * 0.45f + instVy * 0.55f
+                                }
+                                last = ch.position
+                                lastTime = ch.uptimeMillis
+                                travelY += dy
+                                travelX += dx
+                                if (!dragging && abs(travelY) > slop && abs(travelY) > abs(travelX)) {
+                                    dragging = true
+                                }
+                                if (dragging) {
+                                    ch.consume()
+                                    onDragUpDelta(dy)
+                                }
+                            }
+                        } finally {
+                            if (dragging && !released) {
+                                onDragUpRelease(velocityY)
+                            }
+                        }
+                    }
+                },
+        )
     }
 }
 

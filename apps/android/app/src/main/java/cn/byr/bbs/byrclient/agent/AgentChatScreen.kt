@@ -279,10 +279,12 @@ internal fun AIChatPanel(
                 }
                 if (source == NestedScrollSource.UserInput && pullDownPx > 0f && available.y < 0f) {
                     pullSnapJob?.cancel()
-                    val next = (pullDownPx + available.y * 0.65f).coerceAtLeast(0f)
+                    val maxConsume = -pullDownPx / 0.52f
+                    val consumeY = available.y.coerceAtLeast(maxConsume)
+                    val next = (pullDownPx + consumeY * 0.52f).coerceAtLeast(0f)
                     if (next < pullThresholdPx) pullHapticFired = false
                     pullDownPx = next
-                    return Offset(0f, available.y)
+                    return Offset(0f, consumeY)
                 }
                 return Offset.Zero
             }
@@ -566,54 +568,9 @@ internal fun AIChatPanel(
             .onSizeChanged { viewportHeightPx = it.height.toFloat().coerceAtLeast(1f) }
             .testTag("ai-chat-panel"),
     ) {
-        // WeChat-style "second-floor" top backdrop revealed smoothly as the
-        // user pulls down at the top of the conversation.
-        if (pullDownPx > 1f && !drawerOpen) {
-            val fraction = (pullDownPx / pullThresholdPx).coerceIn(0f, 1f)
-            val ready = pullDownPx >= pullThresholdPx
-            val dotColor = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-            val topTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f * fraction)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(with(density) { pullDownPx.toDp() })
-                    .background(Brush.verticalGradient(listOf(topTint, MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f * fraction))))
-                    .testTag("ai-pull-history-hint"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.graphicsLayer { alpha = (fraction * 1.35f).coerceIn(0f, 1f) },
-                ) {
-                    Canvas(Modifier.width(52.dp).height(14.dp)) {
-                        val cy = size.height / 2f
-                        val cx = size.width / 2f
-                        val centerRadius = (2.4.dp + 1.8.dp * fraction).toPx()
-                        val sideProgress = ((fraction - 0.22f) / 0.78f).coerceIn(0f, 1f)
-                        val sideOffset = 14.dp.toPx() * sideProgress
-                        val sideRadius = (2.8.dp * sideProgress).toPx()
-                        drawCircle(color = dotColor, radius = centerRadius, center = Offset(cx, cy))
-                        if (sideRadius > 0.5f) {
-                            drawCircle(color = dotColor, radius = sideRadius, center = Offset(cx - sideOffset, cy))
-                            drawCircle(color = dotColor, radius = sideRadius, center = Offset(cx + sideOffset, cy))
-                        }
-                    }
-                    if (pullDownPx > with(density) { 28.dp.toPx() }) {
-                        Text(
-                            if (ready) "松手进入历史与记忆" else "继续下拉查看历史与记忆",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
-
         Column(
             Modifier
                 .fillMaxSize()
-                .graphicsLayer { translationY = pullDownPx }
                 .background(MaterialTheme.colorScheme.background),
         ) {
             if (loadingHistory) {
@@ -624,6 +581,54 @@ internal fun AIChatPanel(
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
+                // Keep LazyColumn stationary at (0, 0) and push its items down via
+                // contentPadding.top instead of translating an ancestor of the
+                // scroll container; otherwise local pointer coordinates shift on
+                // every frame and create a +/- oscillation feedback loop.
+                val pullDownDp = with(density) { pullDownPx.toDp() }
+                if (pullDownPx > 1f && !drawerOpen) {
+                    val fraction = (pullDownPx / pullThresholdPx).coerceIn(0f, 1f)
+                    val ready = pullDownPx >= pullThresholdPx
+                    val dotColor = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                    val topTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f * fraction)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .height(pullDownDp)
+                            .background(Brush.verticalGradient(listOf(topTint, MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f * fraction))))
+                            .testTag("ai-pull-history-hint"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.graphicsLayer { alpha = (fraction * 1.35f).coerceIn(0f, 1f) },
+                        ) {
+                            Canvas(Modifier.width(52.dp).height(14.dp)) {
+                                val cy = size.height / 2f
+                                val cx = size.width / 2f
+                                val centerRadius = (2.4.dp + 1.8.dp * fraction).toPx()
+                                val sideProgress = ((fraction - 0.22f) / 0.78f).coerceIn(0f, 1f)
+                                val sideOffset = 14.dp.toPx() * sideProgress
+                                val sideRadius = (2.8.dp * sideProgress).toPx()
+                                drawCircle(color = dotColor, radius = centerRadius, center = Offset(cx, cy))
+                                if (sideRadius > 0.5f) {
+                                    drawCircle(color = dotColor, radius = sideRadius, center = Offset(cx - sideOffset, cy))
+                                    drawCircle(color = dotColor, radius = sideRadius, center = Offset(cx + sideOffset, cy))
+                                }
+                            }
+                            if (pullDownPx > with(density) { 28.dp.toPx() }) {
+                                Text(
+                                    if (ready) "松手进入历史与记忆" else "继续下拉查看历史与记忆",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -646,7 +651,7 @@ internal fun AIChatPanel(
                         .nestedScroll(followScrollConnection)
                         .testTag("ai-messages"),
                     state = listState,
-                    contentPadding = PaddingValues(bottom = 12.dp),
+                    contentPadding = PaddingValues(top = pullDownDp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (scrollableHeader != null || toolbarRoute == null) {
