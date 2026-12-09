@@ -9,6 +9,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,6 +74,9 @@ internal data class ProfileBoardBatch(
 )
 
 internal data class ProfilePostsSnapshot(
+    val user: JSONObject? = null,
+    val scrollIndex: Int = 0,
+    val scrollOffset: Int = 0,
     val started: Boolean = false,
     val cursor: Int = 0,
     val boardPage: Int = 1,
@@ -86,6 +90,8 @@ internal data class ProfilePostsSnapshot(
 
 internal class ForumViewModel(application: Application) : AndroidViewModel(application) {
     private val workers = Executors.newFixedThreadPool(6)
+    private val mediaWorkers = Executors.newFixedThreadPool(4)
+    private val priorityMediaWorkers = Executors.newCachedThreadPool()
     private val aiWorkers = Executors.newCachedThreadPool()
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val stateDir = File(application.filesDir, "BYR-Client").apply { mkdirs() }
@@ -108,6 +114,15 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
     internal val readingCache = ReadingCache()
     private val stagedQuotes = LinkedHashMap<String, FloorQuotePayload>()
     private val profilePostsCache = LinkedHashMap<String, ProfilePostsSnapshot>()
+    private val inFlightAssets = HashMap<String, CompletableDeferred<File>>()
+
+    internal val aiSessions: AiSessionStore = AiSessionStore(
+        scope = viewModelScope,
+        callApi = ::call,
+        streamApi = ::streamCall,
+        currentEpoch = { _sessionEpoch.value },
+        onProviderUsed = ::markAIProviderUsedLocally,
+    )
 
     fun getProfilePostsSnapshot(epoch: Int, key: String): ProfilePostsSnapshot? =
         synchronized(profilePostsCache) { profilePostsCache["$epoch:$key"] }
@@ -182,8 +197,10 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
         val generation = session.optInt("Generation")
         if (generation != _sessionEpoch.value) {
             readingCache.clear()
+            aiSessions.resetForAccountSwitch()
             synchronized(stagedQuotes) { stagedQuotes.clear() }
             synchronized(profilePostsCache) { profilePostsCache.clear() }
+            synchronized(inFlightAssets) { inFlightAssets.clear() }
         }
         _sessionEpoch.value = generation
         _username.value = if (session.optBoolean("Authenticated")) session.optString("Username") else ""
@@ -214,6 +231,32 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
             throw cancelled
         } catch (_: Exception) {
             // Keep previous snapshot if settings temporarily fail to load.
+        }
+    }
+
+    private fun markAIProviderUsedLocally(providerId: String) {
+        val clean = providerId.trim().lowercase()
+        if (clean.isEmpty()) return
+        val current = _aiSettings.value
+        if (current.optString("activeProvider") == clean) return
+        val updated = runCatching { JSONObject(current.toString()) }.getOrElse { JSONObject() }
+        updated.put("activeProvider", clean)
+        _aiSettings.value = updated
+    }
+
+    /**
+     * Remembers the chosen provider immediately so all subsequent chats default
+     * to the last used model without maintaining a separate "default" setting.
+     */
+    fun selectAIProvider(providerId: String) {
+        val clean = providerId.trim().lowercase()
+        if (clean.isEmpty()) return
+        markAIProviderUsedLocally(clean)
+        viewModelScope.launch {
+            runCatching {
+                val resp = call("SelectAIProvider", JSONObject().put("provider", clean))
+                resp.optJSONObject("data")?.let { _aiSettings.value = it }
+            }
         }
     }
 
@@ -261,18 +304,70 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    suspend fun asset(url: String): File {
-        val generation = _sessionEpoch.value
-        val account = _username.value
-        val cacheKey = MessageDigest.getInstance("SHA-256")
+    private fun assetCacheKey(account: String, generation: Int, url: String): String =
+        MessageDigest.getInstance("SHA-256")
             .digest("$account:$generation:$url".toByteArray())
             .joinToString("") { "%02x".format(it) }
-        val destination = File(mediaDir, "image-$cacheKey")
-        if (destination.length() == 0L) {
-            request("FetchAsset") { client, id -> client.asset(id, url, destination.absolutePath) }
+
+    fun cachedAssetFile(url: String): File? {
+        if (url.isBlank()) return null
+        val destination = File(mediaDir, "image-${assetCacheKey(_username.value, _sessionEpoch.value, url)}")
+        return destination.takeIf { it.isFile && it.length() > 0L }
+    }
+
+    fun invalidateCachedAsset(file: File?) {
+        if (file == null) return
+        if (file.parentFile == mediaDir && file.name.startsWith("image-")) {
+            runCatching { file.delete() }
         }
+    }
+
+    suspend fun asset(url: String, priority: Boolean = false): File {
+        val generation = _sessionEpoch.value
+        val account = _username.value
+        val cacheKey = assetCacheKey(account, generation, url)
+        val destination = File(mediaDir, "image-$cacheKey")
+        if (destination.isFile && destination.length() > 0L) {
+            if (generation != _sessionEpoch.value) throw ForumException("stale_session", "账号已切换")
+            return destination
+        }
+        var owner = false
+        val deferred = synchronized(inFlightAssets) {
+            val existing = inFlightAssets[cacheKey]
+            if (existing != null) {
+                existing
+            } else {
+                owner = true
+                CompletableDeferred<File>().also { inFlightAssets[cacheKey] = it }
+            }
+        }
+        if (owner) {
+            // Execute download on a dedicated media pool so inline floor photos
+            // never block API RPCs or full-screen viewer loads, and run the
+            // download in viewModelScope so cancelling one inline composable
+            // doesn't abort another waiter (like the full-screen viewer).
+            val pool = if (priority) priorityMediaWorkers else mediaWorkers
+            viewModelScope.launch {
+                try {
+                    if (!destination.isFile || destination.length() == 0L) {
+                        request("FetchAsset", pool) { client, id -> client.asset(id, url, destination.absolutePath) }
+                    }
+                    if (!destination.isFile || destination.length() == 0L) {
+                        throw ForumException("file", "图片下载不完整")
+                    }
+                    deferred.complete(destination)
+                } catch (failure: Throwable) {
+                    deferred.completeExceptionally(failure)
+                } finally {
+                    synchronized(inFlightAssets) {
+                        if (inFlightAssets[cacheKey] === deferred) inFlightAssets.remove(cacheKey)
+                    }
+                }
+            }
+        }
+        val file = deferred.await()
         if (generation != _sessionEpoch.value) throw ForumException("stale_session", "账号已切换")
-        return destination
+        return file
     }
 
     suspend fun saveAsset(source: File, uri: Uri) = withContext(Dispatchers.IO) {
@@ -308,7 +403,11 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
     private fun cachedImages(): List<File> =
         mediaDir.listFiles { file -> file.isFile && file.name.startsWith("image-") }?.toList().orEmpty()
 
-    private suspend fun request(operation: String, invoke: (Bridge, String) -> String): JSONObject =
+    private suspend fun request(
+        operation: String,
+        executor: java.util.concurrent.ExecutorService = workers,
+        invoke: (Bridge, String) -> String,
+    ): JSONObject =
         suspendCancellableCoroutine { continuation ->
             val client = bridge
             if (client == null) {
@@ -320,7 +419,7 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
                 continuation.resumeWithException(ForumException("closed", "论坛已关闭"))
                 return@suspendCancellableCoroutine
             }
-            workers.submit {
+            executor.submit {
                 val start = android.os.SystemClock.elapsedRealtime()
                 try {
                     val result = JSONObject(invoke(client, id))
@@ -330,11 +429,11 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
                     // Compose test interceptors can resume inline on this
                     // worker thread; UI callbacks and navigation must stay on
                     // the main looper.
-                    mainHandler.post { continuation.resume(result) }
+                    mainHandler.post { if (continuation.isActive) continuation.resume(result) }
                 } catch (error: Exception) {
                     val failure = (error as? ForumException) ?: ForumException("bridge", "无法完成请求，请重试")
                     logRequest(id, operation, failure.code, start)
-                    mainHandler.post { continuation.resumeWithException(failure) }
+                    mainHandler.post { if (continuation.isActive) continuation.resumeWithException(failure) }
                 }
             }
             continuation.invokeOnCancellation {
@@ -348,8 +447,11 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
     }
 
     override fun onCleared() {
+        aiSessions.resetForAccountSwitch()
         bridge?.close()
         workers.shutdown()
+        mediaWorkers.shutdown()
+        priorityMediaWorkers.shutdown()
         aiWorkers.shutdown()
     }
 }

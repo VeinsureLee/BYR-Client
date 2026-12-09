@@ -635,3 +635,115 @@ func TestAskAICollectionsReadingHistoryAndDSMLRecovery(t *testing.T) {
 		t.Fatalf("unexpected final answer: %q", conv.Messages[1].Content)
 	}
 }
+
+func TestSelectAIProviderAndAskAIRememberLastUsedModel(t *testing.T) {
+	store, err := local.Open(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := &memoryAISecrets{}
+	history := newMemoryAIHistory()
+	hc := &http.Client{Transport: aiTestTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"好的\"},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	})}}
+	app, err := New(Options{
+		Local:        store,
+		AISecrets:    secrets,
+		AIHistory:    history,
+		AIHTTPClient: hc,
+		AIAllowLocal: true,
+		ForumFactory: func(TokenSource, func() bool) (ForumClient, error) { return &fakeAIForum{}, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.mu.Lock()
+	app.session = Credential{Username: "alice", Token: "tokA"}
+	app.generation = 1
+	app.mu.Unlock()
+
+	if _, err := app.SaveAIProvider(context.Background(), SaveAIProviderRequest{
+		Provider: "kimi", APIKey: "sk-kimi-1234", BaseURL: "https://mock.kimi.test/v1", SetActive: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.SaveAIProvider(context.Background(), SaveAIProviderRequest{
+		Provider: "deepseek", APIKey: "sk-ds-1234", BaseURL: "https://mock.ds.test/v1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	view, err := app.SelectAIProvider(context.Background(), "deepseek")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.ActiveProvider != "deepseek" {
+		t.Fatalf("SelectAIProvider active = %q, want deepseek", view.ActiveProvider)
+	}
+
+	// Asking explicitly with kimi must also update the remembered last-used provider to kimi.
+	if _, err := app.AskAI(context.Background(), AIAskRequest{
+		Question: "测试自动记住模型",
+		Provider: "kimi",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := app.AISettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.ActiveProvider != "kimi" {
+		t.Fatalf("after AskAI with kimi, active = %q, want kimi", after.ActiveProvider)
+	}
+}
+
+func TestAIHistoryRecoversInterruptedInProgressMessageAsTruncated(t *testing.T) {
+	store, err := local.Open(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := newMemoryAIHistory()
+	app, err := New(Options{
+		Local:        store,
+		AIHistory:    history,
+		ForumFactory: func(TokenSource, func() bool) (ForumClient, error) { return &fakeAIForum{}, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.mu.Lock()
+	app.session = Credential{Username: "alice", Token: "tokA"}
+	app.generation = 1
+	app.mu.Unlock()
+
+	// Simulate an abrupt background OS kill leaving an in-progress checkpoint on disk.
+	if err := history.Save(context.Background(), "alice", AIConversation{
+		ID:       "conv_killed",
+		Title:    "中断测试",
+		Provider: "kimi",
+		Model:    "kimi-k2",
+		Messages: []AIMessage{
+			{ID: "u1", Role: "user", Content: "帮我总结今天十大"},
+			{ID: "a1", Role: "assistant", Content: "今天十大的主要话题包括：1. 校招", InProgress: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := app.LoadAIConversation(context.Background(), "conv_killed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Messages) != 2 {
+		t.Fatalf("messages = %d, want 2", len(loaded.Messages))
+	}
+	msg := loaded.Messages[1]
+	if msg.InProgress || !msg.Truncated {
+		t.Fatalf("expected finalized truncated message, got inProgress=%v truncated=%v", msg.InProgress, msg.Truncated)
+	}
+	if !strings.Contains(msg.Content, "今天十大的主要话题包括：1. 校招") || !strings.Contains(msg.Content, "已保留已生成内容") {
+		t.Fatalf("unexpected recovered content: %q", msg.Content)
+	}
+}

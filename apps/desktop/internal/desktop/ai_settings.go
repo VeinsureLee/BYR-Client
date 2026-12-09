@@ -36,7 +36,7 @@ func (a *App) aiSettingsView(c *ui.Context) {
 			ui.Column(c).FillWidth().Padding(16).Gap(12).
 				Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(14).Children(func() {
 				ui.Text(c, "大模型 API Key 配置").FontSize(16).Bold()
-				ui.Text(c, "支持同时保存 Kimi、GLM、DeepSeek 密钥；密钥由系统凭据库加密保存于本机，切换论坛账号后仍保留。").
+				ui.Text(c, "支持同时保存 Kimi、GLM、DeepSeek 密钥；密钥由系统凭据库加密保存于本机，切换论坛账号后仍保留。对话中切换模型会自动记住，下次默认沿用上次使用的模型。").
 					FontSize(12).TextColor(c.Theme().TextMuted)
 
 				ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
@@ -45,7 +45,7 @@ func (a *App) aiSettingsView(c *ui.Context) {
 						short := shortAIProviderName(p.ID, p.Name)
 						label := short
 						if p.ID == a.ai.settings.ActiveProvider && p.HasKey {
-							label = short + " · 默认"
+							label = short + " · 上次使用"
 						}
 						tone := quiet
 						if p.ID == d.selectedProvider {
@@ -80,25 +80,6 @@ func (a *App) aiSettingsView(c *ui.Context) {
 							}
 							ui.Text(c, searchHint).FontSize(11).TextColor(c.Theme().TextMuted)
 						})
-						if current.HasKey && a.ai.settings.ActiveProvider != current.ID {
-							a.action(c, "设为默认", "check", tonal, func() {
-								req := application.SaveAIProviderRequest{
-									Provider:  current.ID,
-									Model:     strings.TrimSpace(d.model),
-									BaseURL:   strings.TrimSpace(d.baseURL),
-									SetActive: true,
-								}
-								a.run("切换默认厂商", func(ctx context.Context) (func(), error) {
-									view, err := a.Core.SaveAIProvider(ctx, req)
-									return func() {
-										a.ai.settings = view
-										a.ai.settingsLoaded = true
-										a.syncAISettingsDraft(true)
-										a.notice("已切换默认厂商")
-									}, err
-								})
-							})
-						}
 					})
 
 					keyLabel := "输入 API Key"

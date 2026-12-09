@@ -65,9 +65,26 @@ func (a *App) profileRow(c *ui.Context, field profileField) {
 	})
 }
 
+func (a *App) profileScrollState(key string) *ui.ScrollState {
+	if a.homeScrolls == nil {
+		a.homeScrolls = make(map[string]*ui.ScrollState)
+	}
+	fullKey := "profile:" + key
+	state := a.homeScrolls[fullKey]
+	if state == nil {
+		state = &ui.ScrollState{}
+		a.homeScrolls[fullKey] = state
+	}
+	return state
+}
+
 func (a *App) userView(c *ui.Context) {
 	u := a.user
-	ui.Scroll(c).FillWidth().Grow(1).Children(func() {
+	scrollKey := string(u.ID)
+	if a.route.Page == "self" || scrollKey == "" {
+		scrollKey = "__self__"
+	}
+	ui.Scroll(c.Key("profile-scroll-"+scrollKey)).FillWidth().Grow(1).TrackScroll(a.profileScrollState(scrollKey)).Children(func() {
 		ui.Column(c).FillWidth().Gap(12).Children(func() {
 			ui.Column(c).FillWidth().Padding(18).Gap(12).
 				Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(14).Children(func() {

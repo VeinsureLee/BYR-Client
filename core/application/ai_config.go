@@ -166,6 +166,52 @@ func (a *App) SaveAIProvider(ctx context.Context, req SaveAIProviderRequest) (AI
 	return a.AISettings(ctx)
 }
 
+// SelectAIProvider remembers the user's most recently chosen AI provider so
+// subsequent chats default to the last used model without maintaining a
+// separate manual "default" setting.
+func (a *App) SelectAIProvider(ctx context.Context, provider string) (AISettingsView, error) {
+	if err := ctx.Err(); err != nil {
+		return AISettingsView{}, err
+	}
+	id := aihttp.NormalizeProvider(provider)
+	spec, ok := aihttp.LookupProvider(id)
+	if !ok {
+		return AISettingsView{}, errors.New("仅支持 Kimi、GLM、DeepSeek 厂商")
+	}
+	secrets, err := a.loadAISecrets(ctx)
+	if err != nil {
+		return AISettingsView{}, err
+	}
+	if strings.TrimSpace(secrets.ProviderKeys[spec.ID]) == "" {
+		return AISettingsView{}, errors.New("未配置 " + spec.Name + " 的 API Key，请前往设置配置")
+	}
+	aiCfg := a.local.Preferences().AI
+	if aiCfg.ActiveProvider != spec.ID {
+		aiCfg.ActiveProvider = spec.ID
+		if err := a.local.UpdatePreferences(ctx, local.PreferencePatch{AI: &aiCfg}); err != nil {
+			return AISettingsView{}, err
+		}
+	}
+	return a.AISettings(ctx)
+}
+
+func (a *App) rememberLastAIProvider(ctx context.Context, provider string) {
+	id := aihttp.NormalizeProvider(provider)
+	if id == "" {
+		return
+	}
+	aiCfg := a.local.Preferences().AI
+	if aiCfg.ActiveProvider == id {
+		return
+	}
+	aiCfg.ActiveProvider = id
+	saveCtx := ctx
+	if saveCtx == nil || saveCtx.Err() != nil {
+		saveCtx = context.Background()
+	}
+	_ = a.local.UpdatePreferences(saveCtx, local.PreferencePatch{AI: &aiCfg})
+}
+
 // SaveAISearchConfig updates external web search settings and optional search API key.
 func (a *App) SaveAISearchConfig(ctx context.Context, req SaveAISearchConfigRequest) (AISettingsView, error) {
 	if err := ctx.Err(); err != nil {

@@ -242,6 +242,8 @@ func (b *Bridge) dispatch(ctx context.Context, operation string, p arguments, se
 			BaseURL:   p.BaseURL,
 			SetActive: p.SetActive,
 		})
+	case "SelectAIProvider":
+		return app.SelectAIProvider(ctx, p.Provider)
 	case "SaveAISearchConfig":
 		return app.SaveAISearchConfig(ctx, application.SaveAISearchConfigRequest{
 			Enabled:  p.Enabled,

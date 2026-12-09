@@ -71,6 +71,67 @@ func sortSummaries(items []AIConversationSummary) {
 	})
 }
 
+func (a *App) trackAIConversation(id string) func() {
+	if id == "" {
+		return func() {}
+	}
+	a.aiActiveMu.Lock()
+	if a.aiActiveConvs == nil {
+		a.aiActiveConvs = make(map[string]int)
+	}
+	a.aiActiveConvs[id]++
+	a.aiActiveMu.Unlock()
+	return func() {
+		a.aiActiveMu.Lock()
+		defer a.aiActiveMu.Unlock()
+		if a.aiActiveConvs == nil {
+			return
+		}
+		if n := a.aiActiveConvs[id] - 1; n <= 0 {
+			delete(a.aiActiveConvs, id)
+		} else {
+			a.aiActiveConvs[id] = n
+		}
+	}
+}
+
+func (a *App) isAIConversationActive(id string) bool {
+	if id == "" {
+		return false
+	}
+	a.aiActiveMu.Lock()
+	defer a.aiActiveMu.Unlock()
+	return a.aiActiveConvs[id] > 0
+}
+
+// finalizeInterruptedConversation heals any message that was still marked
+// inProgress when a previous process was killed in the background, turning it
+// into a cleanly truncated reply so the user keeps whatever was generated.
+func (a *App) finalizeInterruptedConversation(ctx context.Context, account string, conv AIConversation) (AIConversation, bool) {
+	if a.isAIConversationActive(conv.ID) {
+		return conv, false
+	}
+	changed := false
+	for i := range conv.Messages {
+		if !conv.Messages[i].InProgress {
+			continue
+		}
+		conv.Messages[i].InProgress = false
+		conv.Messages[i].Truncated = true
+		body := strings.TrimSpace(conv.Messages[i].Content)
+		if body == "" {
+			conv.Messages[i].Content = "（后台中断，生成已截断）"
+		} else if !strings.HasSuffix(body, "（后台中断，已保留已生成内容）") && !strings.HasSuffix(body, "（已停止生成）") {
+			conv.Messages[i].Content = body + "\n\n（后台中断，已保留已生成内容）"
+		}
+		changed = true
+	}
+	if changed && a.aiHistory != nil {
+		_ = a.aiHistory.Save(ctx, account, conv)
+	}
+	return conv, changed
+}
+
 // LoadAIConversation loads one full conversation for the current account.
 func (a *App) LoadAIConversation(ctx context.Context, id string) (AIConversation, error) {
 	id = strings.TrimSpace(id)
@@ -81,7 +142,12 @@ func (a *App) LoadAIConversation(ctx context.Context, id string) (AIConversation
 		if a.aiHistory == nil {
 			return AIConversation{}, errors.New("未启用对话历史存储")
 		}
-		return a.aiHistory.Load(requestCtx, credential.Username, id)
+		conv, err := a.aiHistory.Load(requestCtx, credential.Username, id)
+		if err != nil {
+			return AIConversation{}, err
+		}
+		conv, _ = a.finalizeInterruptedConversation(requestCtx, credential.Username, conv)
+		return conv, nil
 	})
 }
 

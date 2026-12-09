@@ -47,6 +47,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -94,20 +95,24 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
     val own = route.id.isBlank()
     val resource = if (own) flowResource(model, "Self")
     else flowResource(model, "LookupUser", flowArgs("identity" to route.id))
-    val user = resource.data as? JSONObject
     val epoch by model.sessionEpoch.collectAsState()
     val action = rememberFlowAction()
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
     var blocking by remember(route, epoch) { mutableStateOf(false) }
     var headerSwiped by remember(route, epoch) { mutableStateOf(false) }
 
     // On-demand, board-by-board historical post scan state for this profile,
     // persisted in ForumViewModel per session epoch so returning from an opened
-    // thread keeps already-scanned boards and scroll position.
-    val userKey = route.id.ifBlank { user?.flowText("id").orEmpty() }
+    // thread keeps the user profile, already-scanned boards and scroll position
+    // synchronously on frame 1 without clamping back to index 0.
     val cacheKey = route.id.ifBlank { "__self__" }
     val restored = remember(cacheKey, epoch) { model.getProfilePostsSnapshot(epoch, cacheKey) ?: ProfilePostsSnapshot() }
+    val user = (resource.data as? JSONObject) ?: restored.user
+    val userKey = route.id.ifBlank { user?.flowText("id").orEmpty() }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = restored.scrollIndex,
+        initialFirstVisibleItemScrollOffset = restored.scrollOffset,
+    )
     var postsStarted by remember(cacheKey, epoch) { mutableStateOf(restored.started) }
     var postsCursor by remember(cacheKey, epoch) { mutableIntStateOf(restored.cursor) }
     var postsBoardPage by remember(cacheKey, epoch) { mutableIntStateOf(restored.boardPage) }
@@ -123,11 +128,17 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
     }
     var scanJob by remember(cacheKey, epoch) { mutableStateOf<Job?>(null) }
 
-    fun persistPostsSnapshot() {
+    fun persistPostsSnapshot(
+        scrollIndex: Int = listState.firstVisibleItemIndex,
+        scrollOffset: Int = listState.firstVisibleItemScrollOffset,
+    ) {
         model.putProfilePostsSnapshot(
             epoch,
             cacheKey,
             ProfilePostsSnapshot(
+                user = user,
+                scrollIndex = scrollIndex,
+                scrollOffset = scrollOffset,
                 started = postsStarted,
                 cursor = postsCursor,
                 boardPage = postsBoardPage,
@@ -139,6 +150,14 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
                 batches = postBatches.toList(),
             ),
         )
+    }
+
+    LaunchedEffect(user) {
+        if (user != null) persistPostsSnapshot()
+    }
+
+    DisposableEffect(cacheKey, epoch) {
+        onDispose { persistPostsSnapshot() }
     }
 
     LaunchedEffect(listState.isScrollInProgress) {
@@ -259,7 +278,13 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (resource.loading || resource.error.isNotEmpty() || action.error.isNotEmpty() || action.notice.isNotEmpty()) {
+            // Only occupy index 0 with a loading/status banner when there is no
+            // cached user yet or an explicit error/notice; otherwise a silent
+            // background refresh on return would insert/remove index 0 and shift
+            // the restored historical-posts reading position.
+            val showStatusItem = (resource.loading && user == null) ||
+                resource.error.isNotEmpty() || action.error.isNotEmpty() || action.notice.isNotEmpty()
+            if (showStatusItem) {
                 item("status") {
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         FlowStatus(resource)
@@ -473,7 +498,10 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
                             Row(
                                 Modifier.fillMaxWidth()
                                     .background(LocalForumColors.current.subtleSurface)
-                                    .clickable { open(Route("board", batch.boardTitle, board = batch.board)) }
+                                    .clickable {
+                                        persistPostsSnapshot()
+                                        open(Route("board", batch.boardTitle, board = batch.board))
+                                    }
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -501,7 +529,10 @@ internal fun FlowProfile(route: Route, model: ForumViewModel, open: (Route) -> U
                                     ).filter(String::isNotBlank).joinToString(" · ")
                                     Column(
                                         Modifier.fillMaxWidth()
-                                            .clickable { open(threadRoute) }
+                                            .clickable {
+                                                persistPostsSnapshot()
+                                                open(threadRoute)
+                                            }
                                             .testTag("profile-post-${threadRoute.id}")
                                             .padding(horizontal = 14.dp, vertical = 10.dp),
                                         verticalArrangement = Arrangement.spacedBy(3.dp),

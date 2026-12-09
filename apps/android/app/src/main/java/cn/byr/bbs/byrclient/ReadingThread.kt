@@ -5,6 +5,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -73,6 +80,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -82,6 +90,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,6 +116,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import kotlin.math.PI
@@ -119,34 +129,51 @@ internal fun Context.readingCopy(label: String, text: String) {
 }
 
 @Composable
-private fun CollectStarIcon(collected: Boolean, tint: Color) {
-    if (collected) {
-        Icon(Icons.Default.Star, contentDescription = "取消收藏", tint = tint, modifier = Modifier.size(22.dp))
-        return
-    }
-    Canvas(
-        Modifier
-            .size(22.dp)
-            .semantics { contentDescription = "收藏" },
+private fun CollectStarIcon(collected: Boolean, tint: Color, activeContainer: Color) {
+    val scale by animateFloatAsState(
+        targetValue = if (collected) 1.08f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "collect-star-scale",
+    )
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(if (collected) activeContainer else Color.Transparent)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+        contentAlignment = Alignment.Center,
     ) {
-        val cx = size.width / 2f
-        val cy = size.height / 2f
-        val outerR = size.minDimension * 0.44f
-        val innerR = outerR * 0.44f
-        val path = Path()
-        for (i in 0 until 10) {
-            val r = if (i % 2 == 0) outerR else innerR
-            val angle = -PI / 2.0 + i * PI / 5.0
-            val x = cx + (r * cos(angle)).toFloat()
-            val y = cy + (r * sin(angle)).toFloat()
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        if (collected) {
+            Icon(Icons.Default.Star, contentDescription = "取消收藏", tint = tint, modifier = Modifier.size(21.dp))
+            return
         }
-        path.close()
-        drawPath(
-            path = path,
-            color = tint,
-            style = Stroke(width = size.minDimension * 0.085f, join = StrokeJoin.Round),
-        )
+        Canvas(
+            Modifier
+                .size(20.dp)
+                .semantics { contentDescription = "收藏" },
+        ) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val outerR = size.minDimension * 0.44f
+            val innerR = outerR * 0.44f
+            val path = Path()
+            for (i in 0 until 10) {
+                val r = if (i % 2 == 0) outerR else innerR
+                val angle = -PI / 2.0 + i * PI / 5.0
+                val x = cx + (r * cos(angle)).toFloat()
+                val y = cy + (r * sin(angle)).toFloat()
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            path.close()
+            drawPath(
+                path = path,
+                color = tint,
+                style = Stroke(width = size.minDimension * 0.085f, join = StrokeJoin.Round),
+            )
+        }
     }
 }
 
@@ -198,8 +225,20 @@ internal fun ReadingThread(
     var requestedExtras by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf("") }
     var feedback by remember { mutableStateOf("") }
+    var feedbackSeq by remember { mutableIntStateOf(0) }
     var actionError by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf<JSONObject?>(null) }
+
+    fun showTransientFeedback(text: String) {
+        feedback = text
+        feedbackSeq++
+    }
+    LaunchedEffect(feedback, feedbackSeq) {
+        if (feedback.isNotEmpty()) {
+            delay(1600)
+            feedback = ""
+        }
+    }
     // Zhihu/PM-style inline reply composer state scoped to this thread & account.
     var activeReplyTarget by remember(epoch, route.board, route.id) { mutableStateOf<ThreadReplyTarget?>(null) }
     var replyDraft by remember(epoch, route.board, route.id) { mutableStateOf(TextFieldValue("")) }
@@ -286,13 +325,16 @@ internal fun ReadingThread(
         }
     }
     val collected = collectOverride ?: (thread?.optBoolean("collect") == true)
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val collectedStarTint = if (isDark) Color(0xFFFFCA42) else Color(0xFFD98200)
+    val collectedStarBg = if (isDark) Color(0xFFFFCA42).copy(alpha = 0.18f) else Color(0xFFFFB300).copy(alpha = 0.16f)
     ReadingToolbarExtra(route) {
         IconButton(
             onClick = {
                 act("收藏") {
                     val changed = model.call("SetCollected", readingArgs("board" to board, "id" to route.id, "collected" to !collected))
                     collectOverride = changed.optBoolean("data", !collected)
-                    feedback = if (collectOverride == true) "已收藏" else "已取消收藏"
+                    showTransientFeedback(if (collectOverride == true) "已收藏" else "已取消收藏")
                 }
             },
             enabled = thread != null && pendingAction.isEmpty(),
@@ -300,7 +342,8 @@ internal fun ReadingThread(
         ) {
             CollectStarIcon(
                 collected = collected,
-                tint = if (collected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (collected) collectedStarTint else MaterialTheme.colorScheme.onSurfaceVariant,
+                activeContainer = collectedStarBg,
             )
         }
     }
@@ -311,7 +354,6 @@ internal fun ReadingThread(
         if (pages.error.isNotEmpty() && !pages.loading) refreshOnSuccess = false
     }
 
-    val extendedColors = LocalForumColors.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     Column(Modifier.widthIn(max = 700.dp).fillMaxSize().testTag("thread-screen")) {
         // The failure banner doubles as the retry entry for both the initial
@@ -320,23 +362,6 @@ internal fun ReadingThread(
         if (pages.loading && pages.pages.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("reading-loading"))
         if (pages.error.isNotBlank()) ReadingFailure(pages.error, "thread-retry", pages::refresh)
         if (actionError.isNotEmpty()) ReadingFailure(actionError, "thread-action-error")
-        if (feedback.isNotEmpty()) {
-            Surface(
-                color = extendedColors.successContainer,
-                contentColor = extendedColors.success,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text(feedback, Modifier.testTag("thread-feedback"), style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
         if (thread != null) {
             val floors = readingThreadFloors(pages.pages).filterNot { deleted[it.readingText("id")] == true }
             val visibleFloors = if (authorFilterId.isEmpty()) {
@@ -498,7 +523,7 @@ internal fun ReadingThread(
                             if (localError.isNotBlank()) {
                                 actionError = "回复已提交。草稿清理失败。$localError"
                             } else {
-                                feedback = "回复已发送"
+                                showTransientFeedback("回复已发送")
                             }
                             pages.reload()
                         }
@@ -620,7 +645,7 @@ internal fun ReadingThread(
                                                         val link = model.call("ThreadURL", readingArgs("board" to board, "id" to route.id)).readingText("data")
                                                         if (link.isNotEmpty()) {
                                                             context.readingCopy("主题链接", link)
-                                                            feedback = "已复制链接"
+                                                            showTransientFeedback("已复制链接")
                                                         }
                                                     }
                                                 },
@@ -689,6 +714,10 @@ internal fun ReadingThread(
                         val id = source.readingText("id")
                         val current = replacements[id] ?: source
                         val contentKey = FloorContentKey(id, current.optString("content"), current.optJSONArray("attachment")?.toString().orEmpty())
+                        val bodyCacheKey = "$board/$id/${contentKey.body.hashCode()}/${contentKey.attachments.hashCode()}"
+                        val cachedBody = paragraphs[contentKey] ?: model.readingCache.getParsedBody(epoch, bodyCacheKey)?.also {
+                            paragraphs[contentKey] = it
+                        }
                         val authoredBy = current.readingObject("user").readingText("id")
                         val canManage = id.isNotBlank() && username.isNotBlank() &&
                             (authoredBy.equals(username, ignoreCase = true) || current.optBoolean("is_admin") || thread.optBoolean("is_admin"))
@@ -700,7 +729,11 @@ internal fun ReadingThread(
                         val floorKey = id.ifBlank { "floor-$index" }
                         val boardTitle = thread.readingText("board_description").ifBlank { board }
                         ReadingFloor(
-                            current, index, replyTarget, model, paragraphs[contentKey], { paragraphs[contentKey] = it },
+                            current, index, replyTarget, model, cachedBody,
+                            { parsed ->
+                                paragraphs[contentKey] = parsed
+                                model.readingCache.putParsedBody(epoch, bodyCacheKey, parsed)
+                            },
                             canManage, pendingAction.isEmpty(),
                             owner = thread.readingObject("user").readingText("id"),
                             anchored = (targetFloorId.isNotEmpty() && id == targetFloorId) ||
@@ -720,7 +753,7 @@ internal fun ReadingThread(
                                     replacements[id] = model.readData("React", readingArgs("board" to board, "article" to current, "kind" to kind))
                                 }
                             },
-                            copied = { feedback = "已复制正文" },
+                            copied = { showTransientFeedback("已复制正文") },
                             audio = audio,
                             audioScope = id,
                             author = if (id.isNotEmpty() && authoredBy.isNotEmpty() && !authoredBy.startsWith("IWhisper")) {
@@ -1038,6 +1071,40 @@ internal fun ReadingThread(
             }
         }
     }
+    AnimatedVisibility(
+        visible = feedback.isNotEmpty(),
+        enter = fadeIn(tween(150)),
+        exit = fadeOut(tween(220)),
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(horizontal = 24.dp, vertical = 72.dp),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.inverseSurface,
+            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+            shape = RoundedCornerShape(22.dp),
+            shadowElevation = 4.dp,
+        ) {
+            Row(
+                Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    if (feedback == "已收藏") Icons.Default.Star else Icons.Default.Check,
+                    contentDescription = null,
+                    tint = if (feedback == "已收藏") collectedStarTint else MaterialTheme.colorScheme.inverseOnSurface,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    feedback,
+                    Modifier.testTag("thread-feedback"),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
     }
     val deleteTarget = confirmDelete
     if (deleteTarget != null) {
@@ -1052,7 +1119,7 @@ internal fun ReadingThread(
                         val id = deleteTarget.readingText("id")
                         model.call("DeleteArticle", readingArgs("board" to board, "id" to id))
                         deleted[id] = true
-                        feedback = "已删除"
+                        showTransientFeedback("已删除")
                     }
                 }, modifier = Modifier.testTag("floor-delete-confirm")) { Text("删除") }
             },

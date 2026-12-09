@@ -128,6 +128,14 @@ func newAIState() aiState {
 	}
 }
 
+func (a *App) detachAIStream() {
+	// Detach UI from any currently streaming conversation without cancelling
+	// its background AskAI goroutine so the answer completes and saves cleanly.
+	a.ai.streamCancel = nil
+	a.ai.streamSerial++
+	a.ai.streaming = false
+}
+
 func (a *App) cancelAIStream() {
 	if a.ai.streamCancel != nil {
 		a.ai.streamCancel()
@@ -135,6 +143,27 @@ func (a *App) cancelAIStream() {
 	}
 	a.ai.streamSerial++
 	a.ai.streaming = false
+}
+
+func (a *App) selectAIProviderAsync(providerID string) {
+	if providerID == "" || a.closed || a.Core == nil {
+		return
+	}
+	a.ai.selectedProvider = providerID
+	a.ai.settings.ActiveProvider = providerID
+	go func() {
+		view, err := a.Core.SelectAIProvider(a.ctx, providerID)
+		if err != nil {
+			return
+		}
+		a.update(func() {
+			if a.closed {
+				return
+			}
+			a.ai.settings = view
+			a.ai.settingsLoaded = true
+		})
+	}()
 }
 
 func (a *App) cancelAllUserPostScans() {
@@ -311,7 +340,7 @@ func (a *App) loadAIConversationByID(id string) {
 	if id == "" || a.closed || a.Core == nil {
 		return
 	}
-	a.cancelAIStream()
+	a.detachAIStream()
 	gen := a.Core.SessionInfo().Generation
 	a.ai.chatError = ""
 	a.ai.pendingQuote = nil
@@ -332,7 +361,7 @@ func (a *App) loadAIConversationByID(id string) {
 }
 
 func (a *App) startNewAIChat() {
-	a.cancelAIStream()
+	a.detachAIStream()
 	a.ai.conversationID = ""
 	a.ai.messages = nil
 	a.ai.pendingQuote = nil
@@ -342,7 +371,7 @@ func (a *App) startNewAIChat() {
 }
 
 func (a *App) openAIWithQuote(quote application.AIQuote) {
-	a.cancelAIStream()
+	a.detachAIStream()
 	q := quote
 	a.ai.pendingQuote = &q
 	a.ai.chatError = ""
@@ -480,7 +509,13 @@ func (a *App) sendAIQuestion(raw string) {
 			})
 		})
 		a.update(func() {
-			if a.closed || serial != a.ai.streamSerial || a.Core.SessionInfo().Generation != gen {
+			if a.closed || a.Core.SessionInfo().Generation != gen {
+				return
+			}
+			if serial != a.ai.streamSerial {
+				// Detached background stream finished: refresh history list so
+				// the completed conversation is immediately visible.
+				a.refreshAIHistoryAsync()
 				return
 			}
 			a.ai.streaming = false

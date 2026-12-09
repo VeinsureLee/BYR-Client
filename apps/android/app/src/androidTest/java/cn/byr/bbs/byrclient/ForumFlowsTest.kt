@@ -969,9 +969,20 @@ class ForumFlowsTest {
         awaitTag("post-image", 20_000)
         device.onNodeWithTag("post-image").performClick()
         awaitTag("media-image", 20_000)
-        device.onNodeWithTag("media-zoom-in").performClick()
-        awaitTextContains("缩放 125%")
+        awaitTag("media-back", 10_000)
+        awaitTag("media-save", 10_000)
+        check(!hasTag("media-zoom-in")) { "zoom bar should not be rendered in minimalist viewer" }
         awaitRequests("GET /fixture.png")
+        // Single tap hides controls cleanly; another tap reveals them again.
+        device.onNodeWithTag("media-image").performClick()
+        device.waitUntil(timeoutMillis = 5_000) { !hasTag("media-save") }
+        device.onNodeWithTag("media-image").performClick()
+        awaitTag("media-save", 5_000)
+        // Horizontal swipe exits back to the thread.
+        device.onNodeWithTag("media-screen").performTouchInput {
+            swipeRight(startX = width * 0.15f, endX = width * 0.85f, durationMillis = 180)
+        }
+        awaitTag("thread-articles", 10_000)
     }
 
     @Test

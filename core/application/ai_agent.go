@@ -188,6 +188,7 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 	if err != nil {
 		return AIConversation{}, err
 	}
+	a.rememberLastAIProvider(requestCtx, endpoint.Provider)
 
 	now := time.Now()
 	nowMs := now.UnixMilli()
@@ -196,7 +197,7 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 	if id := strings.TrimSpace(req.ConversationID); id != "" && a.aiHistory != nil {
 		loaded, loadErr := a.aiHistory.Load(requestCtx, credential.Username, id)
 		if loadErr == nil {
-			conv = loaded
+			conv, _ = a.finalizeInterruptedConversation(requestCtx, credential.Username, loaded)
 		}
 	}
 	if conv.ID == "" {
@@ -213,6 +214,8 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 		conv.Model = endpoint.Model
 		conv.UpdatedAt = nowMs
 	}
+	stopTracking := a.trackAIConversation(conv.ID)
+	defer stopTracking()
 
 	var quoteCopy *AIQuote
 	if req.Quote != nil {
@@ -345,6 +348,51 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 
 	var answerBuilder strings.Builder
 	var runErr error
+	userMsg := AIMessage{
+		ID:        newAIID("msg"),
+		Role:      "user",
+		Content:   question,
+		Quote:     quoteCopy,
+		CreatedAt: nowMs,
+	}
+	assistantMsgID := newAIID("msg")
+	baseConvMessages := append([]AIMessage(nil), conv.Messages...)
+	lastCheckpointAt := time.Time{}
+	lastCheckpointLen := 0
+	saveCheckpoint := func(inProgress bool, truncated bool, content string, errMsg string, useBg bool) {
+		if a.aiHistory == nil {
+			return
+		}
+		if a.ensureSessionCurrent(context.Background(), credential, generation) != nil {
+			return
+		}
+		ts := time.Now().UnixMilli()
+		snap := conv
+		snap.UpdatedAt = ts
+		snap.Messages = make([]AIMessage, 0, len(baseConvMessages)+2)
+		snap.Messages = append(snap.Messages, baseConvMessages...)
+		snap.Messages = append(snap.Messages, userMsg, AIMessage{
+			ID:         assistantMsgID,
+			Role:       "assistant",
+			Content:    content,
+			Citations:  append([]AICitation(nil), citations...),
+			Tools:      append([]AIToolTrace(nil), traces...),
+			CreatedAt:  ts,
+			Error:      errMsg,
+			InProgress: inProgress,
+			Truncated:  truncated,
+		})
+		saveCtx := requestCtx
+		if useBg || saveCtx.Err() != nil {
+			saveCtx = context.Background()
+		}
+		_ = a.aiHistory.Save(saveCtx, credential.Username, snap)
+		lastCheckpointAt = time.Now()
+		lastCheckpointLen = len(content)
+	}
+	// Persist the turn immediately so an abrupt background kill preserves the
+	// user's question and recovers cleanly as a truncated conversation.
+	saveCheckpoint(true, false, "", "", false)
 
 	for round := 0; round < maxAgentRounds; round++ {
 		if sessionErr := a.ensureSessionCurrent(requestCtx, credential, generation); sessionErr != nil {
@@ -368,6 +416,9 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 						ConversationID: conv.ID,
 						Delta:          safe,
 					})
+					if lastCheckpointLen == 0 || answerBuilder.Len()-lastCheckpointLen >= 240 || time.Since(lastCheckpointAt) >= 1200*time.Millisecond {
+						saveCheckpoint(true, false, strings.TrimSpace(stripDSMLMarkup(answerBuilder.String())), "", false)
+					}
 				}
 			}
 		})
@@ -460,6 +511,7 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 			if len(citations) > 0 {
 				emit(AIEvent{Type: "citations", ConversationID: conv.ID, Citations: citations})
 			}
+			saveCheckpoint(true, false, strings.TrimSpace(stripDSMLMarkup(answerBuilder.String())), "", false)
 
 			trimmedPayload := limitRunes(toolPayload, maxToolResultRunes)
 			gatheredFacts = append(gatheredFacts, fmt.Sprintf("### %s\n%s", label, limitRunes(trimmedPayload, 3200)))
@@ -483,17 +535,28 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 		}
 	}
 
-	if sessionErr := a.ensureSessionCurrent(requestCtx, credential, generation); sessionErr != nil {
+	if sessionErr := a.ensureSessionCurrent(context.Background(), credential, generation); sessionErr != nil {
 		return AIConversation{}, sessionErr
 	}
 
 	finalText := strings.TrimSpace(stripDSMLMarkup(answerBuilder.String()))
-	if runErr != nil && finalText == "" {
+	canceled := errors.Is(runErr, context.Canceled)
+	truncated := false
+	if runErr != nil && !canceled && finalText == "" {
+		saveCheckpoint(false, false, "", runErr.Error(), true)
 		emit(AIEvent{Type: "error", ConversationID: conv.ID, Error: runErr.Error()})
 		return conv, runErr
 	}
-	if errors.Is(runErr, context.Canceled) && finalText != "" {
-		finalText += "\n\n（已停止生成）"
+	if canceled {
+		truncated = true
+		if finalText != "" {
+			finalText += "\n\n（已停止生成）"
+		} else {
+			finalText = "（已停止生成）"
+		}
+	} else if runErr != nil && finalText != "" {
+		truncated = true
+		finalText += "\n\n（生成中断，已保留已生成内容）"
 	}
 	if finalText == "" {
 		finalText = "（AI 未返回文本内容）"
@@ -502,37 +565,33 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 	extractMarkdownCitations(finalText, a.forum.ThreadURL, addCitation)
 
 	doneMs := time.Now().UnixMilli()
-	userMsg := AIMessage{
-		ID:        newAIID("msg"),
-		Role:      "user",
-		Content:   question,
-		Quote:     quoteCopy,
-		CreatedAt: nowMs,
-	}
 	assistantMsg := AIMessage{
-		ID:        newAIID("msg"),
+		ID:        assistantMsgID,
 		Role:      "assistant",
 		Content:   finalText,
 		Citations: citations,
 		Tools:     traces,
 		CreatedAt: doneMs,
+		Truncated: truncated,
 	}
-	if runErr != nil && !errors.Is(runErr, context.Canceled) {
+	if runErr != nil && !canceled {
 		assistantMsg.Error = runErr.Error()
 	}
 
+	conv.Messages = make([]AIMessage, 0, len(baseConvMessages)+2)
+	conv.Messages = append(conv.Messages, baseConvMessages...)
 	conv.Messages = append(conv.Messages, userMsg, assistantMsg)
 	conv.UpdatedAt = doneMs
 
 	if a.aiHistory != nil {
 		// Re-check session right before writing history so a switched account
 		// can never receive the previous account's AI conversation.
-		if sessionErr := a.ensureSessionCurrent(requestCtx, credential, generation); sessionErr != nil {
+		if sessionErr := a.ensureSessionCurrent(context.Background(), credential, generation); sessionErr != nil {
 			return AIConversation{}, sessionErr
 		}
 		saveCtx := requestCtx
-		if errors.Is(runErr, context.Canceled) {
-			// Persist partial answer stopped by user without failing on canceled ctx.
+		if canceled || saveCtx.Err() != nil {
+			// Persist partial answer stopped/interrupted without failing on canceled ctx.
 			saveCtx = context.Background()
 		}
 		_ = a.aiHistory.Save(saveCtx, credential.Username, conv)
@@ -547,7 +606,7 @@ func (a *App) AskAI(ctx context.Context, req AIAskRequest, onEvent func(AIEvent)
 		Provider:       endpoint.Provider,
 		Model:          endpoint.Model,
 	})
-	if errors.Is(runErr, context.Canceled) {
+	if canceled {
 		return conv, nil
 	}
 	return conv, runErr

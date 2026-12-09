@@ -180,6 +180,8 @@ internal class ReadingLoad {
 internal class ReadingCache {
     private data class Key(val epoch: Int, val action: String, val identity: String, val request: String)
     private val records = LinkedHashMap<Key, JSONObject>(24, .75f, true)
+    private val parsedBodies = LinkedHashMap<String, List<JSONObject>>(128, .75f, true)
+    private val mediaPreviews = LinkedHashMap<String, String>(64, .75f, true)
 
     // Pending leave position of the embedded home "今日十大" feed. It is
     // written once when the user opens a thread from the top module, then
@@ -199,8 +201,31 @@ internal class ReadingCache {
         while (records.size > 24) records.entries.iterator().run { next(); remove() }
     }
 
+    fun getParsedBody(epoch: Int, key: String): List<JSONObject>? =
+        synchronized(parsedBodies) { parsedBodies["$epoch\u0000$key"] }
+
+    fun putParsedBody(epoch: Int, key: String, parts: List<JSONObject>) {
+        synchronized(parsedBodies) {
+            parsedBodies["$epoch\u0000$key"] = parts
+            while (parsedBodies.size > 256) parsedBodies.entries.iterator().run { next(); remove() }
+        }
+    }
+
+    fun putMediaPreview(fullUrl: String, previewUrl: String) {
+        if (fullUrl.isBlank() || previewUrl.isBlank() || fullUrl == previewUrl) return
+        synchronized(mediaPreviews) {
+            mediaPreviews[fullUrl] = previewUrl
+            while (mediaPreviews.size > 128) mediaPreviews.entries.iterator().run { next(); remove() }
+        }
+    }
+
+    fun getMediaPreview(fullUrl: String): String? =
+        synchronized(mediaPreviews) { mediaPreviews[fullUrl] }
+
     fun clear() {
         records.clear()
+        synchronized(parsedBodies) { parsedBodies.clear() }
+        synchronized(mediaPreviews) { mediaPreviews.clear() }
         topTenViewport = null
     }
 }

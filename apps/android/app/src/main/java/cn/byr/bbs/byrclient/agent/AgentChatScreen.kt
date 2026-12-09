@@ -47,12 +47,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -134,35 +132,35 @@ internal fun AIChatPanel(
     val activeProviderDefault = aiSettings.optString("activeProvider", "kimi").ifBlank { "kimi" }
     val searchDefaultOn = aiSettings.optJSONObject("search")?.optBoolean("enabled", true) ?: true
 
-    var conversationId by rememberSaveable(epoch, initialConversationId, initialQuoteId) {
-        mutableStateOf(initialConversationId)
+    val slotKey = remember(epoch, embedded, initialConversationId, initialQuoteId) {
+        if (embedded) "root" else "detail:$initialConversationId:$initialQuoteId"
     }
-    var selectedProvider by rememberSaveable(epoch, initialConversationId, initialQuoteId) {
-        mutableStateOf("")
+    val aiSnapshot by model.aiSessions.state.collectAsState()
+    LaunchedEffect(epoch, slotKey, initialConversationId, initialQuoteId) {
+        val quote = initialQuoteId.takeIf(String::isNotBlank)?.let { model.peekFloorQuote(it) }
+        model.aiSessions.ensureSlot(slotKey, initialConversationId, quote)
     }
-    var webSearchOverride by rememberSaveable(epoch, initialConversationId, initialQuoteId) {
-        mutableStateOf<Boolean?>(null)
+    val session = aiSnapshot.forSlot(slotKey)
+    val conversationId = session?.conversationId ?: initialConversationId
+    val messages = session?.messages.orEmpty()
+    val streaming = session?.streaming == true
+    val loadingHistory = session?.loadingHistory == true
+    val sendError = session?.error.orEmpty()
+    val inputText = session?.inputText.orEmpty()
+    val pendingQuote = if (session != null) {
+        session.pendingQuote
+    } else {
+        initialQuoteId.takeIf(String::isNotBlank)?.let { model.peekFloorQuote(it) }
     }
-    val webSearchOn = webSearchOverride ?: searchDefaultOn
-    var inputText by rememberSaveable(epoch, initialConversationId, initialQuoteId) { mutableStateOf("") }
-    var quoteConsumed by rememberSaveable(epoch, initialQuoteId) { mutableStateOf(false) }
-    var pendingQuote by remember(epoch, initialQuoteId, quoteConsumed) {
-        mutableStateOf(
-            if (quoteConsumed || initialQuoteId.isBlank()) null
-            else model.peekFloorQuote(initialQuoteId),
-        )
-    }
-    val messages = remember(epoch, initialConversationId, initialQuoteId) { mutableStateListOf<AiUiMessage>() }
-    var loadingHistory by remember(epoch, initialConversationId) { mutableStateOf(false) }
-    var streamingJob by remember { mutableStateOf<Job?>(null) }
-    var sendError by remember { mutableStateOf("") }
+    val webSearchOn = session?.webSearchOverride ?: searchDefaultOn
 
     // WeChat-style top-down "second-floor" history & memory curtain state.
     var viewportHeightPx by remember { mutableFloatStateOf(1f) }
     val drawerProgress = remember(epoch) { mutableFloatStateOf(0f) }
     var drawerAnimJob by remember(epoch) { mutableStateOf<Job?>(null) }
     var drawerOpen by remember(epoch) { mutableStateOf(false) }
-    var historyRevision by remember(epoch) { mutableIntStateOf(0) }
+    var localHistoryRevision by remember(epoch) { mutableIntStateOf(0) }
+    val historyRevision = localHistoryRevision + aiSnapshot.historyRevision
     var drawerSearch by remember(epoch) { mutableStateOf("") }
     var drawerItems by remember(epoch) { mutableStateOf<List<JSONObject>>(emptyList()) }
     var drawerLoading by remember(epoch) { mutableStateOf(false) }
@@ -192,7 +190,7 @@ internal fun AIChatPanel(
             drawerProgress.floatValue = initialProgress.coerceIn(0f, 1f)
         }
         drawerOpen = true
-        historyRevision++
+        localHistoryRevision++
         animateDrawerTo(1f, 240)
     }
 
@@ -226,10 +224,11 @@ internal fun AIChatPanel(
         }
     }
 
-    val effectiveProviderId = selectedProvider.ifBlank { activeProviderDefault }
-    val effectiveProvider = providers.firstOrNull { it.optString("id") == effectiveProviderId }
+    val effectiveProvider = providers.firstOrNull { it.optString("id") == activeProviderDefault && it.optBoolean("hasKey") }
         ?: providers.firstOrNull { it.optBoolean("hasKey") }
+        ?: providers.firstOrNull { it.optString("id") == activeProviderDefault }
         ?: providers.firstOrNull()
+    val effectiveProviderId = effectiveProvider?.optString("id").orEmpty().ifBlank { activeProviderDefault }
     val effectiveProviderLabel = when (effectiveProvider?.optString("id")) {
         "kimi" -> "Kimi"
         "glm" -> "GLM"
@@ -326,13 +325,7 @@ internal fun AIChatPanel(
     }
 
     fun startNewChat() {
-        streamingJob?.cancel()
-        streamingJob = null
-        conversationId = ""
-        messages.clear()
-        quoteConsumed = true
-        pendingQuote = null
-        sendError = ""
+        model.aiSessions.startNewChat(slotKey)
         autoFollowBottom = true
         if (drawerOpen) closeDrawer()
     }
@@ -359,38 +352,9 @@ internal fun AIChatPanel(
 
     fun selectConversation(id: String) {
         if (id.isBlank()) return
-        streamingJob?.cancel()
-        streamingJob = null
-        quoteConsumed = true
-        pendingQuote = null
-        sendError = ""
+        model.aiSessions.selectConversation(slotKey, id)
         autoFollowBottom = true
-        if (id != conversationId) {
-            messages.clear()
-            conversationId = id
-        }
         closeDrawer()
-    }
-
-    LaunchedEffect(epoch, conversationId) {
-        if (conversationId.isBlank() || messages.isNotEmpty() || streamingJob != null) return@LaunchedEffect
-        loadingHistory = true
-        sendError = ""
-        try {
-            val loaded = model.call("LoadAIConversation", flowArgs("conversationId" to conversationId))
-                .optJSONObject("data")
-            if (loaded != null) {
-                conversationId = loaded.optString("id", conversationId)
-                messages.clear()
-                messages.addAll(jsonToUiMessages(loaded.optJSONArray("messages").readingObjects()))
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            sendError = failure.message.orEmpty().ifBlank { "无法加载历史对话" }
-        } finally {
-            loadingHistory = false
-        }
     }
 
     LaunchedEffect(messages.size) {
@@ -402,8 +366,8 @@ internal fun AIChatPanel(
 
     val lastStreamingLen = messages.lastOrNull()?.takeIf { it.streaming }?.content?.length ?: 0
     val lastStreamingTools = messages.lastOrNull()?.takeIf { it.streaming }?.tools?.size ?: 0
-    LaunchedEffect(streamingJob != null, lastStreamingLen, lastStreamingTools) {
-        if (streamingJob != null && autoFollowBottom && !userTouchingList && !listState.isScrollInProgress && listState.canScrollForward) {
+    LaunchedEffect(streaming, lastStreamingLen, lastStreamingTools) {
+        if (streaming && autoFollowBottom && !userTouchingList && !listState.isScrollInProgress && listState.canScrollForward) {
             val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
             runCatching { listState.scrollToItem(lastIdx) }
         }
@@ -411,154 +375,21 @@ internal fun AIChatPanel(
 
     fun sendQuestion(rawQuestion: String) {
         val question = rawQuestion.trim()
-        if (question.isEmpty() || streamingJob != null) return
+        if (question.isEmpty() || streaming) return
         if (!configured) {
             open(Route("aiSettings", "AI 模型与 API Key"))
             return
         }
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
-        sendError = ""
         autoFollowBottom = true
-        val quoteSnapshot = pendingQuote
-        if (quoteSnapshot != null) quoteConsumed = true
-        pendingQuote = null
-        inputText = ""
-
-        val userMsgId = "u-${System.nanoTime()}"
-        val assistantMsgId = "a-${System.nanoTime()}"
-        messages.add(
-            AiUiMessage(
-                id = userMsgId,
-                role = "user",
-                content = question,
-                quote = quoteSnapshot?.toJson(),
-            ),
+        model.aiSessions.ensureSlot(slotKey, initialConversationId, pendingQuote)
+        model.aiSessions.sendQuestion(
+            slotKey = slotKey,
+            rawQuestion = question,
+            providerId = effectiveProviderId,
+            webSearchOn = webSearchOn,
         )
-        messages.add(
-            AiUiMessage(
-                id = assistantMsgId,
-                role = "assistant",
-                content = "",
-                streaming = true,
-            ),
-        )
-
-        fun updateAssistant(transform: (AiUiMessage) -> AiUiMessage) {
-            val idx = messages.indexOfLast { it.id == assistantMsgId }
-            if (idx >= 0) messages[idx] = transform(messages[idx])
-        }
-
-        val payload = JSONObject()
-            .put("question", question)
-            .put("generation", epoch)
-            .put("webSearch", webSearchOn)
-        if (conversationId.isNotBlank()) payload.put("conversationId", conversationId)
-        if (selectedProvider.isNotBlank()) payload.put("provider", selectedProvider)
-        if (quoteSnapshot != null) payload.put("quote", quoteSnapshot.toJson())
-
-        val job = scope.launch {
-            try {
-                val finalEnvelope = model.streamCall("AskAI", payload) { ev ->
-                    val cid = ev.optString("conversationId")
-                    if (cid.isNotBlank()) conversationId = cid
-                    when (ev.optString("type")) {
-                        "delta" -> {
-                            val chunk = ev.optString("delta")
-                            if (chunk.isNotEmpty()) {
-                                updateAssistant { it.copy(content = it.content + chunk) }
-                            }
-                        }
-                        "reset_content" -> {
-                            updateAssistant { it.copy(content = "") }
-                        }
-                        "tool_start" -> {
-                            val tool = ev.optJSONObject("tool")
-                            if (tool != null) {
-                                val uiTool = AiUiTool(
-                                    name = tool.optString("name"),
-                                    label = tool.optString("label"),
-                                    running = true,
-                                )
-                                updateAssistant { it.copy(tools = it.tools + uiTool) }
-                            }
-                        }
-                        "tool_done" -> {
-                            val tool = ev.optJSONObject("tool")
-                            if (tool != null) {
-                                val doneLabel = tool.optString("label")
-                                val doneName = tool.optString("name")
-                                updateAssistant { msg ->
-                                    val updated = msg.tools.toMutableList()
-                                    val pos = updated.indexOfLast { it.running && (it.label == doneLabel || it.name == doneName) }
-                                    val finished = AiUiTool(
-                                        name = doneName,
-                                        label = doneLabel,
-                                        summary = tool.optString("summary"),
-                                        running = false,
-                                        failed = tool.optBoolean("failed"),
-                                    )
-                                    if (pos >= 0) updated[pos] = finished else updated.add(finished)
-                                    msg.copy(tools = updated)
-                                }
-                            }
-                        }
-                        "citations" -> {
-                            val cites = ev.optJSONArray("citations").readingObjects()
-                            if (cites.isNotEmpty()) {
-                                updateAssistant { it.copy(citations = cites) }
-                            }
-                        }
-                        "done" -> {
-                            val finalMsg = ev.optJSONObject("message")
-                            val cites = ev.optJSONArray("citations").readingObjects()
-                            updateAssistant { current ->
-                                current.copy(
-                                    content = finalMsg?.optString("content")?.ifBlank { current.content } ?: current.content,
-                                    citations = if (cites.isNotEmpty()) cites else current.citations,
-                                    streaming = false,
-                                )
-                            }
-                        }
-                        "error" -> {
-                            val msg = ev.optString("error")
-                            if (msg.isNotBlank()) {
-                                updateAssistant { it.copy(streaming = false, error = msg) }
-                            }
-                        }
-                    }
-                }
-                val convData = finalEnvelope.optJSONObject("data")
-                if (convData != null) {
-                    val cid = convData.optString("id")
-                    if (cid.isNotBlank()) conversationId = cid
-                    val serverMessages = convData.optJSONArray("messages").readingObjects()
-                    if (serverMessages.isNotEmpty()) {
-                        messages.clear()
-                        messages.addAll(jsonToUiMessages(serverMessages))
-                    } else {
-                        updateAssistant { it.copy(streaming = false) }
-                    }
-                } else {
-                    updateAssistant { it.copy(streaming = false) }
-                }
-                historyRevision++
-            } catch (cancelled: CancellationException) {
-                updateAssistant { cur ->
-                    val content = if (cur.content.isBlank()) "（已停止生成）"
-                    else if (cur.content.endsWith("（已停止生成）")) cur.content
-                    else cur.content + "\n\n（已停止生成）"
-                    cur.copy(content = content, streaming = false)
-                }
-                historyRevision++
-            } catch (failure: Exception) {
-                val msg = failure.message.orEmpty().ifBlank { "AI 请求失败，请重试" }
-                updateAssistant { cur -> cur.copy(streaming = false, error = msg) }
-            } finally {
-                streamingJob = null
-            }
-        }
-        streamingJob = job
     }
 
     Box(
@@ -759,25 +590,28 @@ internal fun AIChatPanel(
             AgentComposerCard(
                 embedded = embedded,
                 configured = configured,
-                streaming = streamingJob != null,
+                streaming = streaming,
                 inputText = inputText,
-                onInputChange = { inputText = it },
+                onInputChange = {
+                    model.aiSessions.ensureSlot(slotKey, initialConversationId, pendingQuote)
+                    model.aiSessions.updateInput(slotKey, it)
+                },
                 pendingQuote = pendingQuote,
                 onClearQuote = {
-                    quoteConsumed = true
-                    pendingQuote = null
+                    model.aiSessions.ensureSlot(slotKey, initialConversationId, pendingQuote)
+                    model.aiSessions.clearPendingQuote(slotKey)
                 },
                 providers = providers,
                 effectiveProviderId = effectiveProviderId,
                 effectiveProviderLabel = effectiveProviderLabel,
-                onSelectProvider = { selectedProvider = it },
+                onSelectProvider = { model.selectAIProvider(it) },
                 webSearchOn = webSearchOn,
-                onToggleWebSearch = { webSearchOverride = !webSearchOn },
-                onSend = { sendQuestion(inputText) },
-                onStop = {
-                    streamingJob?.cancel()
-                    streamingJob = null
+                onToggleWebSearch = {
+                    model.aiSessions.ensureSlot(slotKey, initialConversationId, pendingQuote)
+                    model.aiSessions.setWebSearchOverride(slotKey, !webSearchOn)
                 },
+                onSend = { sendQuestion(inputText) },
+                onStop = { model.aiSessions.stopSlot(slotKey) },
                 open = open,
             )
         }
@@ -793,6 +627,10 @@ internal fun AIChatPanel(
                 drawerError = drawerError,
                 drawerItems = drawerItems,
                 activeConversationId = conversationId,
+                streamingConversationIds = aiSnapshot.sessions.values
+                    .filter { it.streaming && it.conversationId.isNotBlank() }
+                    .map { it.conversationId }
+                    .toSet(),
                 onNewChat = ::startNewChat,
                 onClose = ::closeDrawer,
                 onDragUpDelta = { deltaY ->
@@ -821,12 +659,9 @@ internal fun AIChatPanel(
         FlowConfirm("删除历史对话", "删除「$title」？", { deletingHistory = null }) {
             scope.launch {
                 runCatching {
+                    model.aiSessions.onConversationDeleted(id)
                     model.call("DeleteAIConversation", flowArgs("conversationId" to id))
-                    if (conversationId == id) {
-                        conversationId = ""
-                        messages.clear()
-                    }
-                    historyRevision++
+                    localHistoryRevision++
                 }
             }
         }
@@ -836,10 +671,9 @@ internal fun AIChatPanel(
         FlowConfirm("清空 AI 历史对话", "清空当前账号的所有 AI 历史对话？已保存的 API Key 不受影响。", { confirmClearHistory = false }) {
             scope.launch {
                 runCatching {
+                    model.aiSessions.onAllConversationsCleared()
                     model.call("ClearAIConversations", flowArgs("generation" to epoch))
-                    conversationId = ""
-                    messages.clear()
-                    historyRevision++
+                    localHistoryRevision++
                 }
             }
         }

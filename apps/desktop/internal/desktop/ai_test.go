@@ -265,9 +265,73 @@ func TestDesktopFloorProfileAskAIQuickReplyAndSequentialUserPosts(t *testing.T) 
 
 	// 4. Profile "发私信" opens chat view directly with clickable avatar
 	h.goTo(Route{Page: "user", Name: "bob"})
+	scrollBefore := h.app.profileScrollState("bob")
 	h.click("发私信")
 	if h.app.route.Page != "chat" || h.app.route.Name != "bob" {
 		t.Fatalf("profile PM opened %+v, want chat with bob", h.app.route)
 	}
+	h.goTo(Route{Page: "user", Name: "bob"})
+	if h.app.profileScrollState("bob") != scrollBefore {
+		t.Fatalf("expected profile scroll state to persist across returning from detail page")
+	}
 	_ = time.Now()
+}
+
+func TestDesktopAIRemembersLastProviderAndKeepsDetachedStreamAlive(t *testing.T) {
+	release := make(chan struct{})
+	fakeLLM := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		<-release
+		sse := strings.Join([]string{
+			`data: {"choices":[{"delta":{"content":"后台会话正常完成并保存。"}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+			`data: [DONE]`,
+		}, "\n\n") + "\n\n"
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(bytes.NewBufferString(sse)),
+		}, nil
+	})
+	h := newAIHarness(t, fakeLLM)
+	h.login()
+	if _, err := h.app.Core.SaveAIProvider(context.Background(), application.SaveAIProviderRequest{
+		Provider: "kimi", APIKey: "sk-kimi-1111", SetActive: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.app.Core.SaveAIProvider(context.Background(), application.SaveAIProviderRequest{
+		Provider: "deepseek", APIKey: "sk-ds-2222",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	h.goTo(Route{Page: "search"})
+	h.click("AI 搜索")
+	h.waitFor(func() bool { return h.app.ai.settingsLoaded && h.app.ai.settings.Configured })
+
+	// Picking DeepSeek in composer persists it as the last-used provider.
+	h.click("DeepSeek")
+	h.waitFor(func() bool {
+		view, err := h.app.Core.AISettings(context.Background())
+		return err == nil && view.ActiveProvider == "deepseek"
+	})
+
+	// Start a streaming answer, then switch to a new chat while it is in flight.
+	h.typeIn("AI 提问输入框", "后台输出测试")
+	h.click("发送提问")
+	h.waitFor(func() bool { return h.app.ai.streaming })
+	h.app.startNewAIChat()
+	if h.app.ai.streaming {
+		t.Fatalf("new chat should not stay blocked by detached stream")
+	}
+
+	close(release)
+	h.waitFor(func() bool {
+		items, err := h.app.Core.ListAIConversations(context.Background(), "后台输出测试")
+		if err != nil || len(items) == 0 {
+			return false
+		}
+		conv, err := h.app.Core.LoadAIConversation(context.Background(), items[0].ID)
+		return err == nil && len(conv.Messages) == 2 && strings.Contains(conv.Messages[1].Content, "后台会话正常完成并保存")
+	})
 }

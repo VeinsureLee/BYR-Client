@@ -87,6 +87,7 @@ internal fun AgentHistoryDrawerOverlay(
     drawerError: String,
     drawerItems: List<JSONObject>,
     activeConversationId: String,
+    streamingConversationIds: Set<String> = emptySet(),
     onNewChat: () -> Unit,
     onClose: () -> Unit,
     onDragUpDelta: (Float) -> Unit,
@@ -410,6 +411,20 @@ internal fun AgentHistoryDrawerOverlay(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
+                                        val isItemStreaming = id.isNotBlank() && id in streamingConversationIds
+                                        if (isItemStreaming) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                shape = RoundedCornerShape(6.dp),
+                                            ) {
+                                                Text(
+                                                    "生成中",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                        }
                                         if (active) {
                                             Surface(
                                                 color = MaterialTheme.colorScheme.primary,

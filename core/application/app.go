@@ -51,10 +51,12 @@ type App struct {
 	aiSecrets    AISecretStore
 	aiHistory    AIHistoryStore
 	aiMemory     AIMemoryStore
-	aiClient     *aihttp.Client
-	aiStructMu   sync.Mutex
-	aiStruct     *cachedStructure
-	mu           sync.RWMutex
+	aiClient      *aihttp.Client
+	aiStructMu    sync.Mutex
+	aiStruct      *cachedStructure
+	aiActiveMu    sync.Mutex
+	aiActiveConvs map[string]int
+	mu            sync.RWMutex
 	historyMu    sync.Mutex
 	historyEpoch map[string]uint64
 	session      Credential

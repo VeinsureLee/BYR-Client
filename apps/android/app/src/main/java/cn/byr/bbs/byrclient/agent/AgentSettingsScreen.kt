@@ -113,7 +113,7 @@ internal fun FlowAISettings(model: ForumViewModel, open: (Route) -> Unit) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("大模型 API Key 配置", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "支持同时保存 Kimi、GLM、DeepSeek 密钥；密钥由 Android Keystore 加密存储于本机，切换论坛账号后仍保留。",
+                    "支持同时保存 Kimi、GLM、DeepSeek 密钥；密钥由 Android Keystore 加密存储于本机，切换论坛账号后仍保留。对话中切换模型会自动记住，下次默认沿用上次使用的模型。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -125,7 +125,7 @@ internal fun FlowAISettings(model: ForumViewModel, open: (Route) -> Unit) {
                     providers.forEach { item ->
                         val id = item.optString("id")
                         val hasKey = item.optBoolean("hasKey")
-                        val isDefault = id == activeProvider && hasKey
+                        val isLastUsed = id == activeProvider && hasKey
                         val shortName = when (id) {
                             "kimi" -> "Kimi"
                             "glm" -> "GLM"
@@ -143,7 +143,7 @@ internal fun FlowAISettings(model: ForumViewModel, open: (Route) -> Unit) {
                                 )
                             }) else null,
                             label = {
-                                Text(if (isDefault) "$shortName · 默认" else shortName)
+                                Text(if (isLastUsed) "$shortName · 上次使用" else shortName)
                             },
                             modifier = Modifier.testTag("ai-provider-$id"),
                         )
@@ -182,27 +182,6 @@ internal fun FlowAISettings(model: ForumViewModel, open: (Route) -> Unit) {
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        }
-                        if (hasKey && activeProvider != currentId) {
-                            TextButton(
-                                onClick = {
-                                    action.run {
-                                        model.call(
-                                            "SaveAIProvider",
-                                            flowArgs(
-                                                "provider" to currentId,
-                                                "model" to modelInput.trim(),
-                                                "baseUrl" to baseUrlInput.trim(),
-                                                "setActive" to true,
-                                            ),
-                                        )
-                                        model.refreshAISettings()
-                                        action.notice = "已切换默认厂商"
-                                    }
-                                },
-                                enabled = !action.busy,
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai-set-active-$currentId"),
-                            ) { Text("设为默认") }
                         }
                     }
 

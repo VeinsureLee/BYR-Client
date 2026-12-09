@@ -32,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,10 +71,10 @@ internal data class MediaResult(val file: File? = null, val error: String = "")
  * deliberate action (an in-place audio row) await this from their own
  * [LaunchedEffect]; [readingAsset] wraps it for content that loads eagerly.
  */
-internal suspend fun readingFetch(model: ForumViewModel, url: String): MediaResult {
+internal suspend fun readingFetch(model: ForumViewModel, url: String, priority: Boolean = false): MediaResult {
     if (url.isBlank()) return MediaResult()
     return try {
-        MediaResult(file = model.asset(url))
+        MediaResult(file = model.asset(url, priority = priority))
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (failure: Exception) {
@@ -82,12 +83,30 @@ internal suspend fun readingFetch(model: ForumViewModel, url: String): MediaResu
 }
 
 @Composable
-private fun readingAsset(model: ForumViewModel, url: String, revision: Int = 0): MediaResult {
-    var result by remember(model, url) { mutableStateOf(MediaResult()) }
-    LaunchedEffect(model, url, revision) {
+internal fun readingAsset(
+    model: ForumViewModel,
+    url: String,
+    revision: Int = 0,
+    priority: Boolean = false,
+): MediaResult {
+    var result by remember(model, url) {
+        mutableStateOf(
+            model.cachedAssetFile(url)?.let { MediaResult(file = it) } ?: MediaResult(),
+        )
+    }
+    LaunchedEffect(model, url, revision, priority) {
         if (url.isBlank()) return@LaunchedEffect
-        result = MediaResult()
-        result = readingFetch(model, url)
+        if (revision == 0) {
+            val cached = model.cachedAssetFile(url)
+            if (cached != null) {
+                result = MediaResult(file = cached)
+                return@LaunchedEffect
+            }
+        } else {
+            model.invalidateCachedAsset(result.file)
+            result = MediaResult()
+        }
+        result = readingFetch(model, url, priority = priority)
     }
     return result
 }
@@ -195,17 +214,41 @@ internal fun ReadingBody(
                         val url = part.readingText("FullURL").ifBlank { part.readingText("URL") }
                         if (kind == 1) {
                             val preview = part.readingText("URL").ifBlank { url }
-                            val result = readingAsset(model, preview)
-                            Box(
-                                Modifier.fillMaxWidth().aspectRatio(1.8f).clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .clickable(enabled = url.isNotEmpty()) { open(Route("media", label, id = url)) }
-                                    .testTag("post-image"),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                val file = result.file
-                                if (file != null) ReadingImage(Modifier.fillMaxSize(), label, file = file, maxPixels = 900)
-                                else Text(if (result.error.isNotEmpty()) "点此查看原图" else "正在加载图片", style = MaterialTheme.typography.bodySmall)
+                            model.readingCache.putMediaPreview(url, preview)
+                            key(groupIndex, url, preview) {
+                                var decodeFailed by remember(preview) { mutableStateOf(false) }
+                                val result = readingAsset(model, preview)
+                                Box(
+                                    Modifier.fillMaxWidth().aspectRatio(1.8f).clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .clickable(enabled = url.isNotEmpty()) { open(Route("media", label, id = url)) }
+                                        .testTag("post-image"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    val file = result.file
+                                    when {
+                                        file != null && !decodeFailed -> ReadingImage(
+                                            Modifier.fillMaxSize(),
+                                            label,
+                                            file = file,
+                                            maxPixels = 900,
+                                            onDecodeFailed = {
+                                                model.invalidateCachedAsset(file)
+                                                decodeFailed = true
+                                            },
+                                        )
+                                        decodeFailed || result.error.isNotEmpty() -> Text(
+                                            "点此查看原图",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        else -> Text(
+                                            "正在加载图片",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
                             }
                         } else if (audio != null && readingAudioMime(url, text) != null) {
                             // A recognizable audio attachment plays in the
@@ -295,7 +338,7 @@ private fun ReadingParagraph(parts: List<JSONObject>, open: (Route) -> Unit) {
 @Composable
 internal fun ReadingMedia(route: Route, model: ForumViewModel) {
     var revision by remember(route.id) { mutableIntStateOf(0) }
-    val result = readingAsset(model, route.id, revision)
+    val result = readingAsset(model, route.id, revision, priority = true)
     val retry: () -> Unit = { revision++ }
     val kind = readingMediaKind(route.id, route.label, route.target)
     // A picture route with no usable extension may actually be an audio
@@ -319,7 +362,12 @@ internal fun mediaFileName(raw: String, label: String): String {
     return (path.ifBlank { label }).replace(Regex("[/\\\\:]"), "-").trim().ifBlank { "BYR-下载" }
 }
 
-private data class ImageContent(val drawable: Drawable? = null, val movie: Movie? = null)
+private data class ImageContent(
+    val sourceFile: File? = null,
+    val sourceAsset: String? = null,
+    val drawable: Drawable? = null,
+    val movie: Movie? = null,
+)
 
 @Composable
 internal fun ReadingImage(
@@ -329,17 +377,26 @@ internal fun ReadingImage(
     asset: String? = null,
     maxPixels: Int,
     crop: Boolean = false,
+    onDecodeFailed: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var content by remember(file, asset, maxPixels) { mutableStateOf<ImageContent?>(null) }
     LaunchedEffect(file, asset, maxPixels) {
-        content = withContext(Dispatchers.IO) {
+        val decoded = withContext(Dispatchers.IO) {
             runCatching { decodeReadingImage(context, file, asset, maxPixels) }.getOrNull()
         }
+        if (decoded != null) {
+            content = decoded.copy(sourceFile = file, sourceAsset = asset)
+        } else {
+            content = null
+            onDecodeFailed?.invoke()
+        }
     }
-    val image = content
+    val image = content?.takeIf { it.sourceFile == file && it.sourceAsset == asset }
     if (image == null) {
-        Box(modifier, contentAlignment = Alignment.Center) { Text(label, style = MaterialTheme.typography.bodySmall) }
+        // Never flash raw attachment filenames (e.g. hex hashes) while decoding
+        // or after a decode failure; callers render clean progress/retry chrome.
+        Box(modifier)
         return
     }
     val movie = image.movie

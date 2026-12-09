@@ -147,14 +147,16 @@ type AIToolTrace struct {
 
 // AIMessage is one persisted user or assistant turn in an AI conversation.
 type AIMessage struct {
-	ID        string        `json:"id"`
-	Role      string        `json:"role"` // "user" | "assistant"
-	Content   string        `json:"content"`
-	Quote     *AIQuote      `json:"quote,omitempty"`
-	Citations []AICitation  `json:"citations,omitempty"`
-	Tools     []AIToolTrace `json:"tools,omitempty"`
-	CreatedAt int64         `json:"createdAt"`
-	Error     string        `json:"error,omitempty"`
+	ID         string        `json:"id"`
+	Role       string        `json:"role"` // "user" | "assistant"
+	Content    string        `json:"content"`
+	Quote      *AIQuote      `json:"quote,omitempty"`
+	Citations  []AICitation  `json:"citations,omitempty"`
+	Tools      []AIToolTrace `json:"tools,omitempty"`
+	CreatedAt  int64         `json:"createdAt"`
+	Error      string        `json:"error,omitempty"`
+	InProgress bool          `json:"inProgress,omitempty"`
+	Truncated  bool          `json:"truncated,omitempty"`
 }
 
 // AIConversation is one account-scoped multi-turn AI conversation.

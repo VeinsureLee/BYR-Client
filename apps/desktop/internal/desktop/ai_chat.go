@@ -525,7 +525,7 @@ func (a *App) aiComposerCard(c *ui.Context) {
 						Border(1, c.Theme().Border).Padding(5, 10).MinHeight(32)
 					if btn.Clicked() {
 						if p.HasKey {
-							a.ai.selectedProvider = p.ID
+							a.selectAIProviderAsync(p.ID)
 						} else {
 							a.ai.settingsDraft.selectedProvider = p.ID
 							a.syncAISettingsDraft(true)
