@@ -36,15 +36,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -69,8 +72,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -82,9 +83,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -94,18 +97,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -122,7 +133,10 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.abs
+import kotlin.math.hypot
 
 class MainActivity : ComponentActivity() {
     private val forum by viewModels<ForumViewModel>()
@@ -195,16 +209,38 @@ internal data class Route(
 }
 
 private data class Tab(val route: Route, val icon: ImageVector)
-private val tabs = listOf(
-    Tab(Route("search", "搜索"), Icons.Default.Search),
-    Tab(Route("sections", "分区"), Icons.Default.Menu),
-    Tab(Route("compose", "发帖"), Icons.Default.Add),
-    Tab(Route("messages", "消息"), Icons.Default.Email),
-    Tab(Route("profile", "我的"), Icons.Default.Person),
+
+private const val ComposeVisualSlot = 2
+private val DraggableVisualSlots = intArrayOf(0, 1, 3, 4)
+private val defaultNavOrder = listOf("search", "sections", "messages", "profile")
+private val composeTab = Tab(Route("compose", "发帖"), Icons.Default.Add)
+private val rootTabByPage = mapOf(
+    "search" to Tab(Route("search", "搜索"), Icons.Default.Search),
+    "sections" to Tab(Route("sections", "分区"), Icons.Default.Menu),
+    "messages" to Tab(Route("messages", "消息"), Icons.Default.Email),
+    "profile" to Tab(Route("profile", "我的"), Icons.Default.Person),
 )
 
-/** Root destinations a horizontal swipe can page through, in bar order. */
-private val swipeTabs = tabs.filter { it.route.page != "compose" }
+internal fun normalizeNavOrder(raw: JSONArray?): List<String> {
+    val seen = LinkedHashSet<String>(defaultNavOrder.size)
+    if (raw != null) {
+        for (i in 0 until raw.length()) {
+            val id = raw.optString(i).trim().lowercase()
+            if (id in rootTabByPage) seen.add(id)
+        }
+    }
+    defaultNavOrder.forEach { seen.add(it) }
+    return seen.toList()
+}
+
+private fun draggableIndexForVisualSlot(slot: Int): Int = when (slot) {
+    0 -> 0
+    1 -> 1
+    3 -> 2
+    4 -> 3
+    else -> -1
+}
+
 private val readingPages = setOf(
     "search", "sections", "section", "board", "thread", "timeline", "favorites",
     "collections", "vote", "bet", "media", "top", "recommend",
@@ -224,6 +260,7 @@ internal class SearchBottomNavController(
 )
 
 internal val LocalSearchBottomNav = staticCompositionLocalOf<SearchBottomNavController?> { null }
+internal val LocalRootPagerScrollLock = staticCompositionLocalOf<((Boolean) -> Unit)?> { null }
 
 /** Pages with their own editing, playback, zoom or viewer gestures: they must
  *  not turn a horizontal drag into a back/forward navigation. */
@@ -238,30 +275,49 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val destination = entry?.destination?.route
+    val preferences by model.preferences.collectAsStateWithLifecycle()
+    val persistedOrder = remember(preferences) { normalizeNavOrder(preferences.optJSONArray("navOrder")) }
+    var navOrder by remember { mutableStateOf(persistedOrder) }
+    var draggingNav by remember { mutableStateOf(false) }
+    var dragAnchorPage by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(persistedOrder, draggingNav) {
+        if (!draggingNav && navOrder != persistedOrder) {
+            navOrder = persistedOrder
+        }
+    }
+    // Root destinations a horizontal swipe can page through, in user bar order.
+    // Slot 0 is always the default home tab opened on startup; Compose stays
+    // fixed at center slot 2 and cannot be dragged.
+    val swipeTabs = remember(navOrder) { navOrder.mapNotNull { rootTabByPage[it] } }
+    val barTabs = remember(swipeTabs) {
+        listOf(swipeTabs[0], swipeTabs[1], composeTab, swipeTabs[2], swipeTabs[3])
+    }
     // Root modules live in one horizontally paged destination, so a drag shows
     // the outgoing and incoming pages side by side and settles on whichever
     // covers half the viewport, instead of waiting for the gesture to commit
     // before a small slide-in plays.
-    val pagerState = rememberPagerState { swipeTabs.size }
+    val pagerState = rememberPagerState(initialPage = 0) { swipeTabs.size }
     val scope = rememberCoroutineScope()
     val current = when {
         destination == RootsRoute -> swipeTabs.getOrNull(pagerState.currentPage)?.route
             ?: swipeTabs.first().route
         else -> Route.decode(entry?.arguments?.getString("entry"))
     }
-    val tab = tabs.firstOrNull { it.route == current }
+    val tab = barTabs.firstOrNull { it.route == current }
     val hasBottomBar = (destination == RootsRoute || tab != null) && current.page != "compose"
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    var rootPagerLocked by remember { mutableStateOf(false) }
     // On the Search / AI Q&A root page, hide the bottom navigation bar by default
     // so the conversation gets maximum vertical space; dragging up on the input
     // box (or bottom handle in classic search modes) summons it cleanly.
     var searchNavRevealed by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(current.page, keyboardVisible, destination) {
-        if (current.page != "search" || keyboardVisible || destination != RootsRoute) {
+    LaunchedEffect(current.page, keyboardVisible, destination, draggingNav) {
+        if (!draggingNav && (current.page != "search" || keyboardVisible || destination != RootsRoute)) {
             searchNavRevealed = false
         }
+        rootPagerLocked = false
     }
-    val showBottomBar = hasBottomBar && !keyboardVisible && (current.page != "search" || searchNavRevealed)
+    val showBottomBar = hasBottomBar && !keyboardVisible && (draggingNav || current.page != "search" || searchNavRevealed)
     val searchNavController = remember {
         SearchBottomNavController(
             isVisible = { searchNavRevealed },
@@ -275,8 +331,8 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
             searchNavRevealed = false
             return@BackHandler
         }
-        // A side tab returns to the first root page before the app itself can
-        // be exited, matching the reading direction of the pager.
+        // A side tab returns to the first root page (user's home tab) before the
+        // app itself can be exited, matching the reading direction of the pager.
         if (pagerState.currentPage != 0) {
             scope.launch { pagerState.animateScrollToPage(0, animationSpec = tween(240, easing = SlideTransitionEasing)) }
             return@BackHandler
@@ -332,6 +388,7 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
     CompositionLocalProvider(
         LocalReadingToolbar provides toolbar,
         LocalSearchBottomNav provides searchNavController,
+        LocalRootPagerScrollLock provides { locked -> rootPagerLocked = locked },
     ) {
         Scaffold(
             modifier = Modifier.fillMaxSize().imePadding(),
@@ -352,47 +409,44 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
                     enter = slideInVertically(tween(200, easing = SlideTransitionEasing)) { it },
                     exit = slideOutVertically(tween(180, easing = SlideTransitionEasing)) { it },
                 ) {
-                    Column(
-                        Modifier.pointerInput(current.page) {
-                            if (current.page != "search") return@pointerInput
-                            val slop = viewConfiguration.touchSlop
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                var travelX = 0f
-                                var travelY = 0f
-                                var last = down.position
-                                while (true) {
-                                    val ev = awaitPointerEvent(PointerEventPass.Main)
-                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!ch.pressed) break
-                                    travelX += ch.position.x - last.x
-                                    travelY += ch.position.y - last.y
-                                    last = ch.position
-                                    if (travelY > slop * 1.4f && kotlin.math.abs(travelY) > kotlin.math.abs(travelX) * 1.25f) {
-                                        ch.consume()
-                                        searchNavRevealed = false
-                                        break
-                                    }
+                    ReorderableForumBottomBar(
+                        barTabs = barTabs,
+                        navOrder = navOrder,
+                        selectedPage = if (draggingNav) dragAnchorPage ?: tab?.route?.page else tab?.route?.page,
+                        canSwipeDownHide = current.page == "search",
+                        onHideBar = { searchNavRevealed = false },
+                        onSelect = showTab,
+                        onDragActiveChange = { active ->
+                            draggingNav = active
+                            dragAnchorPage = if (active) {
+                                swipeTabs.getOrNull(pagerState.currentPage)?.route?.page
+                            } else {
+                                null
+                            }
+                        },
+                        onFixedTabNotice = {
+                            Toast.makeText(activity, "「发帖」固定在中间，其他标签可长按拖动调整顺序", Toast.LENGTH_SHORT).show()
+                        },
+                        onReorderLive = { nextOrder ->
+                            val activePage = dragAnchorPage ?: swipeTabs.getOrNull(pagerState.currentPage)?.route?.page
+                            navOrder = nextOrder
+                            if (activePage != null) {
+                                val nextIndex = nextOrder.indexOf(activePage)
+                                if (nextIndex >= 0 && nextIndex != pagerState.currentPage) {
+                                    scope.launch { pagerState.scrollToPage(nextIndex) }
                                 }
                             }
                         },
-                    ) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 0.dp,
-                        ) {
-                            tabs.forEach { item ->
-                                NavigationBarItem(
-                                    selected = item == tab,
-                                    onClick = { showTab(item.route) },
-                                    icon = { Icon(item.icon, contentDescription = null) },
-                                    label = { Text(item.route.label, maxLines = 1) },
-                                    modifier = Modifier.testTag("tab-" + item.route.page),
-                                )
+                        onReorderCommit = { committed, previous ->
+                            model.saveNavOrder(committed)
+                            if (committed.firstOrNull() != previous.firstOrNull()) {
+                                val homeLabel = rootTabByPage[committed.firstOrNull()]?.route?.label.orEmpty()
+                                if (homeLabel.isNotBlank()) {
+                                    Toast.makeText(activity, "已将「$homeLabel」设为默认首页", Toast.LENGTH_SHORT).show()
+                                }
                             }
-                        }
-                    }
+                        },
+                    )
                 }
             },
         ) { padding ->
@@ -435,7 +489,7 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
                             HorizontalPager(
                                 state = pagerState,
                                 beyondViewportPageCount = 0,
-                                userScrollEnabled = !keyboardVisible,
+                                userScrollEnabled = !keyboardVisible && !rootPagerLocked,
                                 key = { index -> swipeTabs[index].route.page },
                                 modifier = Modifier.fillMaxSize().testTag("root-pager"),
                             ) { index ->
@@ -458,6 +512,278 @@ private fun ForumNavigation(model: ForumViewModel, exitNotice: () -> Unit) {
                                 route.page in readingPages -> ReadingScreen(route, model, open)
                                 else -> FlowScreen(route, model, open, back)
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 5-slot bottom bar where slot 2 (发帖) is fixed in the center and the other 4
+ * root tabs can be long-pressed and dragged horizontally to reorder. Slot 0
+ * automatically becomes the app's default landing home tab on next launch.
+ */
+@Composable
+private fun ReorderableForumBottomBar(
+    barTabs: List<Tab>,
+    navOrder: List<String>,
+    selectedPage: String?,
+    canSwipeDownHide: Boolean,
+    onHideBar: () -> Unit,
+    onSelect: (Route) -> Unit,
+    onDragActiveChange: (Boolean) -> Unit,
+    onFixedTabNotice: () -> Unit,
+    onReorderLive: (List<String>) -> Unit,
+    onReorderCommit: (committed: List<String>, previous: List<String>) -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    var barWidthPx by remember { mutableFloatStateOf(0f) }
+    var draggingPage by remember { mutableStateOf<String?>(null) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+
+    val barWidthState = rememberUpdatedState(barWidthPx)
+    val barTabsState = rememberUpdatedState(barTabs)
+    val navOrderState = rememberUpdatedState(navOrder)
+    val canSwipeDownHideState = rememberUpdatedState(canSwipeDownHide)
+    val onHideBarState = rememberUpdatedState(onHideBar)
+    val onSelectState = rememberUpdatedState(onSelect)
+    val onDragActiveState = rememberUpdatedState(onDragActiveChange)
+    val onFixedTabNoticeState = rememberUpdatedState(onFixedTabNotice)
+    val onReorderLiveState = rememberUpdatedState(onReorderLive)
+    val onReorderCommitState = rememberUpdatedState(onReorderCommit)
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .height(68.dp)
+                    .onSizeChanged { barWidthPx = it.width.toFloat() }
+                    .pointerInput(Unit) {
+                        val slop = viewConfiguration.touchSlop
+                        val longPressMs = viewConfiguration.longPressTimeoutMillis.coerceIn(280L, 500L)
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val width = barWidthState.value
+                            if (width <= 0f) return@awaitEachGesture
+                            val slotWidth = width / 5f
+                            val downSlot = (down.position.x / slotWidth).toInt().coerceIn(0, 4)
+                            var last = down.position
+                            var lastTime = down.uptimeMillis
+                            var remaining = longPressMs
+                            var travelX = 0f
+                            var travelY = 0f
+                            var lifted = false
+                            var movedBeforeLongPress = false
+                            var hidBar = false
+
+                            while (remaining > 0L) {
+                                val event = withTimeoutOrNull(remaining) {
+                                    awaitPointerEvent(PointerEventPass.Main)
+                                }
+                                if (event == null) break
+                                val ch = event.changes.firstOrNull { it.id == down.id }
+                                if (ch == null || !ch.pressed) {
+                                    lifted = true
+                                    break
+                                }
+                                val dt = (ch.uptimeMillis - lastTime).coerceAtLeast(0L)
+                                lastTime = ch.uptimeMillis
+                                remaining = (remaining - dt).coerceAtLeast(0L)
+                                travelX += ch.position.x - last.x
+                                travelY += ch.position.y - last.y
+                                last = ch.position
+                                if (canSwipeDownHideState.value &&
+                                    travelY > slop * 1.4f &&
+                                    abs(travelY) > abs(travelX) * 1.25f
+                                ) {
+                                    ch.consume()
+                                    onHideBarState.value()
+                                    hidBar = true
+                                    break
+                                }
+                                if (hypot(travelX.toDouble(), travelY.toDouble()) > slop) {
+                                    movedBeforeLongPress = true
+                                    break
+                                }
+                            }
+
+                            if (hidBar) return@awaitEachGesture
+                            if (lifted) {
+                                if (hypot(travelX.toDouble(), travelY.toDouble()) <= slop) {
+                                    barTabsState.value.getOrNull(downSlot)?.let { onSelectState.value(it.route) }
+                                }
+                                return@awaitEachGesture
+                            }
+                            if (movedBeforeLongPress) {
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Main)
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) break
+                                    travelX += ch.position.x - last.x
+                                    travelY += ch.position.y - last.y
+                                    last = ch.position
+                                    if (canSwipeDownHideState.value &&
+                                        travelY > slop * 1.4f &&
+                                        abs(travelY) > abs(travelX) * 1.25f
+                                    ) {
+                                        ch.consume()
+                                        onHideBarState.value()
+                                        break
+                                    }
+                                }
+                                return@awaitEachGesture
+                            }
+
+                            if (downSlot == ComposeVisualSlot) {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onFixedTabNoticeState.value()
+                                do {
+                                    val ev = awaitPointerEvent(PointerEventPass.Main)
+                                    ev.changes.forEach { it.consume() }
+                                } while (ev.changes.any { it.pressed })
+                                return@awaitEachGesture
+                            }
+
+                            val pageId = barTabsState.value.getOrNull(downSlot)?.route?.page ?: return@awaitEachGesture
+                            val initialOrder = navOrderState.value
+                            var workingOrder = initialOrder
+                            var currentSlot = downSlot
+                            draggingPage = pageId
+                            dragOffsetX = 0f
+                            onDragActiveState.value(true)
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            try {
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Main)
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) {
+                                        ch.consume()
+                                        break
+                                    }
+                                    val dx = ch.position.x - last.x
+                                    last = ch.position
+                                    ch.consume()
+                                    dragOffsetX = (dragOffsetX + dx).coerceIn(
+                                        -currentSlot * slotWidth,
+                                        (4 - currentSlot) * slotWidth,
+                                    )
+                                    val centerX = (currentSlot + 0.5f) * slotWidth + dragOffsetX
+                                    val targetSlot = DraggableVisualSlots.minBy { slot ->
+                                        abs(centerX - (slot + 0.5f) * slotWidth)
+                                    }
+                                    if (targetSlot != currentSlot) {
+                                        val fromIdx = draggableIndexForVisualSlot(currentSlot)
+                                        val toIdx = draggableIndexForVisualSlot(targetSlot)
+                                        if (fromIdx in workingOrder.indices && toIdx in workingOrder.indices) {
+                                            val next = workingOrder.toMutableList()
+                                            val moved = next.removeAt(fromIdx)
+                                            next.add(toIdx, moved)
+                                            workingOrder = next
+                                            dragOffsetX += (currentSlot - targetSlot) * slotWidth
+                                            currentSlot = targetSlot
+                                            onReorderLiveState.value(workingOrder)
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                }
+                            } finally {
+                                draggingPage = null
+                                dragOffsetX = 0f
+                                onDragActiveState.value(false)
+                                if (workingOrder != initialOrder) {
+                                    onReorderCommitState.value(workingOrder, initialOrder)
+                                }
+                            }
+                        }
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                barTabs.forEach { item ->
+                    val isSelected = item.route.page == selectedPage
+                    val isDragging = item.route.page == draggingPage
+                    val anyDragging = draggingPage != null
+                    val isFixed = item.route.page == "compose"
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .zIndex(if (isDragging) 2f else 0f)
+                            .graphicsLayer {
+                                if (isDragging) {
+                                    translationX = dragOffsetX
+                                    translationY = -4.dp.toPx()
+                                    scaleX = 1.07f
+                                    scaleY = 1.07f
+                                } else if (anyDragging) {
+                                    alpha = if (isFixed) 0.42f else 0.86f
+                                }
+                            }
+                            .testTag("tab-" + item.route.page)
+                            .semantics(mergeDescendants = true) {
+                                selected = isSelected
+                                role = Role.Tab
+                                onClick {
+                                    onSelect(item.route)
+                                    true
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (isDragging) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
+                                    else Color.Transparent,
+                                )
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(56.dp)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(
+                                        if (isSelected && !isDragging) MaterialTheme.colorScheme.secondaryContainer
+                                        else Color.Transparent,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    item.icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(22.dp),
+                                    tint = when {
+                                        isDragging -> MaterialTheme.colorScheme.onPrimaryContainer
+                                        isSelected -> MaterialTheme.colorScheme.onSecondaryContainer
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+                            Text(
+                                item.route.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected || isDragging) FontWeight.SemiBold else FontWeight.Medium,
+                                color = when {
+                                    isDragging -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    isSelected -> MaterialTheme.colorScheme.onSurface
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
                         }
                     }
                 }

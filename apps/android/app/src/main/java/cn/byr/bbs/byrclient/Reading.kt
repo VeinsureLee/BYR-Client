@@ -38,9 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -633,38 +631,23 @@ private fun ReadingSearch(model: ForumViewModel, epoch: Int, open: (Route) -> Un
                     epoch = epoch,
                     open = open,
                     embedded = true,
-                    scrollableHeader = { onOpenDrawer, onNewChat ->
+                    toolbarRoute = Route("search", "搜索"),
+                    scrollableHeader = { _, _ ->
                         Column(Modifier.fillMaxWidth()) {
                             Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                                Modifier.fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                IconButton(
-                                    onClick = onOpenDrawer,
-                                    modifier = Modifier.size(44.dp).testTag("ai-history-entry"),
-                                ) {
-                                    Icon(Icons.Default.Menu, contentDescription = "历史对话", modifier = Modifier.size(20.dp))
-                                }
-                                Row(
-                                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    for ((key, label) in listOf("ai" to "AI 问答", "all" to "全站搜索", "user" to "人物搜索")) {
-                                        FilterChip(
-                                            selected = mode == key,
-                                            onClick = { mode = key; lookupError = "" },
-                                            modifier = Modifier.testTag("search-mode-$key"),
-                                            label = { Text(label) },
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = onNewChat,
-                                    modifier = Modifier.size(44.dp).testTag("ai-new-chat"),
-                                ) {
-                                    Icon(Icons.Default.Add, contentDescription = "新对话", modifier = Modifier.size(20.dp))
+                                for ((key, label) in listOf("ai" to "AI 问答", "all" to "全站搜索", "user" to "人物搜索")) {
+                                    FilterChip(
+                                        selected = mode == key,
+                                        onClick = { mode = key; lookupError = "" },
+                                        modifier = Modifier.testTag("search-mode-$key"),
+                                        label = { Text(label) },
+                                    )
                                 }
                             }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -1370,6 +1353,7 @@ private fun ReadingFeedRow(
     model: ForumViewModel,
     tag: String,
     open: (Route) -> Unit,
+    showReplies: Boolean = true,
     onClick: ((Route) -> Unit)? = null,
 ) {
     val route = readingThreadRoute(article, fallbackBoard) ?: return
@@ -1420,18 +1404,20 @@ private fun ReadingFeedRow(
             )
         }
         Column(Modifier.widthIn(max = 112.dp), horizontalAlignment = Alignment.End) {
-            Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
-                Text(
-                    "$replies 回复",
-                    Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
+            if (showReplies) {
+                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
+                    Text(
+                        "$replies 回复",
+                        Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
             }
             Text(
                 author,
-                Modifier.padding(top = 4.dp),
+                Modifier.padding(top = if (showReplies) 4.dp else 0.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1626,6 +1612,7 @@ private fun ReadingArticleFeed(
                         ReadingFeedRow(
                             article, "", model,
                             "article-${readingThreadRoute(article, "")?.id.orEmpty()}", open,
+                            showReplies = route.page != "timeline",
                         ) { thread ->
                             if (route.page != "collections") open(thread)
                             else scope.launch {

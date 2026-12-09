@@ -32,12 +32,14 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -54,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -62,8 +66,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -87,6 +93,7 @@ internal fun FlowAIChatScreen(route: Route, model: ForumViewModel, open: (Route)
                 initialConversationId = conversationId,
                 initialQuoteId = quoteId,
                 embedded = false,
+                toolbarRoute = route,
             )
         }
     }
@@ -100,6 +107,7 @@ internal fun AIChatPanel(
     initialConversationId: String = "",
     initialQuoteId: String = "",
     embedded: Boolean = false,
+    toolbarRoute: Route? = null,
     scrollableHeader: (@Composable (onOpenDrawer: () -> Unit, onNewChat: () -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -108,7 +116,9 @@ internal fun AIChatPanel(
     val keyboardController = LocalSoftwareKeyboardController.current
     val aiSettings by model.aiSettings.collectAsState()
     val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
     val searchBottomNav = LocalSearchBottomNav.current
+    val setPagerScrollLock = LocalRootPagerScrollLock.current
 
     LaunchedEffect(model, epoch) {
         model.refreshAISettings()
@@ -186,6 +196,11 @@ internal fun AIChatPanel(
         closeDrawer()
     }
 
+    DisposableEffect(drawerOpen, setPagerScrollLock) {
+        setPagerScrollLock?.invoke(drawerOpen)
+        onDispose { setPagerScrollLock?.invoke(false) }
+    }
+
     LaunchedEffect(epoch, drawerOpen, drawerSearch, historyRevision) {
         if (!drawerOpen) return@LaunchedEffect
         drawerLoading = true
@@ -216,11 +231,30 @@ internal fun AIChatPanel(
     val listState = rememberLazyListState()
     var autoFollowBottom by remember(epoch, initialConversationId, initialQuoteId) { mutableStateOf(true) }
     var userTouchingList by remember { mutableStateOf(false) }
-    val followScrollConnection = remember(listState) {
+    val pullThresholdPx = with(density) { 64.dp.toPx() }
+    val maxPullPx = with(density) { 104.dp.toPx() }
+    var pullDownPx by remember(epoch) { mutableFloatStateOf(0f) }
+    var pullHapticFired by remember(epoch) { mutableStateOf(false) }
+    val drawerOpenState = rememberUpdatedState(drawerOpen)
+    LaunchedEffect(userTouchingList) {
+        if (!userTouchingList && pullDownPx > 0f) {
+            val trigger = pullDownPx >= pullThresholdPx
+            pullDownPx = 0f
+            pullHapticFired = false
+            if (trigger) openDrawer()
+        }
+    }
+    val followScrollConnection = remember(listState, pullThresholdPx, maxPullPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y > 0.5f) {
                     autoFollowBottom = false
+                }
+                if (source == NestedScrollSource.UserInput && pullDownPx > 0f && available.y < 0f) {
+                    val next = (pullDownPx + available.y * 0.65f).coerceAtLeast(0f)
+                    if (next < pullThresholdPx) pullHapticFired = false
+                    pullDownPx = next
+                    return Offset(0f, available.y)
                 }
                 return Offset.Zero
             }
@@ -232,7 +266,33 @@ internal fun AIChatPanel(
                 ) {
                     autoFollowBottom = true
                 }
+                if (source == NestedScrollSource.UserInput &&
+                    !drawerOpenState.value &&
+                    available.y > 0.5f &&
+                    !listState.canScrollBackward
+                ) {
+                    val next = (pullDownPx + available.y * 0.48f).coerceAtMost(maxPullPx)
+                    if (next >= pullThresholdPx && !pullHapticFired) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        pullHapticFired = true
+                    } else if (next < pullThresholdPx) {
+                        pullHapticFired = false
+                    }
+                    pullDownPx = next
+                    return Offset(0f, available.y)
+                }
                 return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pullDownPx > 0f) {
+                    val trigger = pullDownPx >= pullThresholdPx
+                    pullDownPx = 0f
+                    pullHapticFired = false
+                    if (trigger) openDrawer()
+                    return available
+                }
+                return Velocity.Zero
             }
         }
     }
@@ -247,6 +307,26 @@ internal fun AIChatPanel(
         sendError = ""
         autoFollowBottom = true
         if (drawerOpen) closeDrawer()
+    }
+
+    // Pin 历史对话 and 新对话 in the top app bar so they remain one tap away
+    // even in long conversations, while horizontal swipes belong purely to the
+    // root tab pager.
+    if (toolbarRoute != null) {
+        ReadingToolbarExtra(toolbarRoute) {
+            IconButton(
+                onClick = ::openDrawer,
+                modifier = Modifier.size(44.dp).testTag("ai-history-entry"),
+            ) {
+                Icon(Icons.Default.Menu, contentDescription = "历史对话", modifier = Modifier.size(20.dp))
+            }
+            IconButton(
+                onClick = ::startNewChat,
+                modifier = Modifier.size(44.dp).testTag("ai-new-chat"),
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "新对话", modifier = Modifier.size(20.dp))
+            }
+        }
     }
 
     fun selectConversation(id: String) {
@@ -453,15 +533,14 @@ internal fun AIChatPanel(
         streamingJob = job
     }
 
-    // Light, velocity-aware rightward swipe to reveal the history drawer effortlessly
-    // while leaving leftward swipe free for HorizontalPager to reach Sections.
-    val drawerOpenState = rememberUpdatedState(drawerOpen)
-    val drawerGestureModifier = Modifier.pointerInput(embedded, drawerWidthPx) {
-        val slop = (viewConfiguration.touchSlop * 0.72f).coerceAtLeast(8f)
+    // Horizontal swipes belong strictly to the root HorizontalPager so reordering
+    // the Search tab never collides with history gestures. When the drawer is
+    // already open, a leftward drag still slides it shut smoothly.
+    val drawerGestureModifier = Modifier.pointerInput(drawerWidthPx) {
+        val slop = (viewConfiguration.touchSlop * 0.75f).coerceAtLeast(8f)
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            val wasOpen = drawerOpenState.value
-            if (!wasOpen && !embedded) return@awaitEachGesture
+            if (!drawerOpenState.value) return@awaitEachGesture
             var claimed = false
             var last = down.position
             var lastTime = down.uptimeMillis
@@ -492,8 +571,7 @@ internal fun AIChatPanel(
                 if (!claimed) {
                     if (abs(travelX) > slop || abs(travelY) > slop) {
                         val horizontal = abs(travelX) > abs(travelY) * 1.05f
-                        val validDir = if (wasOpen) travelX < 0f else travelX > 0f
-                        if (!horizontal || !validDir) break
+                        if (!horizontal || travelX >= 0f) break
                         claimed = true
                         drawerAnimJob?.cancel()
                         start = drawerProgress.floatValue
@@ -506,12 +584,8 @@ internal fun AIChatPanel(
                 }
             }
             if (claimed) {
-                val openNow = if (wasOpen) {
-                    drawerProgress.floatValue > 0.86f && velocityX >= -0.25f
-                } else {
-                    drawerProgress.floatValue > 0.12f || velocityX > 0.25f
-                }
-                if (openNow) openDrawer() else closeDrawer()
+                val keepOpen = drawerProgress.floatValue > 0.86f && velocityX >= -0.25f
+                if (keepOpen) openDrawer() else closeDrawer()
             }
         }
     }
@@ -551,34 +625,36 @@ internal fun AIChatPanel(
                     contentPadding = PaddingValues(bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    item(key = "ai-scroll-header") {
-                        Column(Modifier.fillMaxWidth()) {
-                            if (scrollableHeader != null) {
-                                scrollableHeader(::openDrawer, ::startNewChat)
-                            } else {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    TextButton(
-                                        onClick = ::openDrawer,
-                                        modifier = Modifier.defaultMinSize(minHeight = 44.dp).testTag("ai-history-entry"),
+                    if (scrollableHeader != null || toolbarRoute == null) {
+                        item(key = "ai-scroll-header") {
+                            Column(Modifier.fillMaxWidth()) {
+                                if (scrollableHeader != null) {
+                                    scrollableHeader(::openDrawer, ::startNewChat)
+                                } else {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        Icon(Icons.Default.Menu, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("历史对话")
+                                        TextButton(
+                                            onClick = ::openDrawer,
+                                            modifier = Modifier.defaultMinSize(minHeight = 44.dp).testTag("ai-history-entry"),
+                                        ) {
+                                            Icon(Icons.Default.Menu, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("历史对话")
+                                        }
+                                        TextButton(
+                                            onClick = ::startNewChat,
+                                            modifier = Modifier.defaultMinSize(minHeight = 44.dp).testTag("ai-new-chat"),
+                                        ) {
+                                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("新对话")
+                                        }
                                     }
-                                    TextButton(
-                                        onClick = ::startNewChat,
-                                        modifier = Modifier.defaultMinSize(minHeight = 44.dp).testTag("ai-new-chat"),
-                                    ) {
-                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("新对话")
-                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             }
                         }
                     }
@@ -617,6 +693,38 @@ internal fun AIChatPanel(
 
                     item(key = "ai-bottom-anchor") {
                         Spacer(Modifier.height(1.dp))
+                    }
+                }
+
+                if (pullDownPx > 4f && !drawerOpen) {
+                    val fraction = (pullDownPx / pullThresholdPx).coerceIn(0f, 1f)
+                    val ready = pullDownPx >= pullThresholdPx
+                    Surface(
+                        color = if (ready) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = if (ready) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp)
+                            .graphicsLayer {
+                                translationY = pullDownPx * 0.35f - 12.dp.toPx() * (1f - fraction)
+                                alpha = (fraction * 1.4f).coerceIn(0f, 1f)
+                            }
+                            .testTag("ai-pull-history-hint"),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Default.Menu, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Text(
+                                if (ready) "松开打开历史对话" else "继续下拉查看历史对话",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
                     }
                 }
 

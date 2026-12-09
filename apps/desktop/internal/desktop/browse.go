@@ -372,7 +372,7 @@ func (a *App) articleRow(c *ui.Context, v forum.Article) {
 				if v.Board != "" {
 					meta = append(meta, v.Board)
 				}
-				if v.ReplyCount > 0 {
+				if a.route.Page != "timeline" && v.ReplyCount > 0 {
 					meta = append(meta, fmt.Sprintf("%d 回复", v.ReplyCount))
 				}
 				if t := formatTime(v.PostTime); t != "" {

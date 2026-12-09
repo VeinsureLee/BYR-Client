@@ -232,3 +232,45 @@ func TestVersionOneDraftAttachmentFixtureRoundTrips(t *testing.T) {
 		t.Fatalf("v1 preferences after attachment roundtrip = %+v", prefs)
 	}
 }
+
+func TestNavOrderPreferenceNormalizesAndRoundTrips(t *testing.T) {
+	ctx := context.Background()
+	disk := &memoryDisk{}
+	store, err := Open(ctx, disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(store.Preferences().NavOrder) != 0 {
+		t.Fatalf("expected empty default nav order, got %v", store.Preferences().NavOrder)
+	}
+	custom := []string{"sections", "messages", "compose", "sections", "unknown"}
+	if err := store.UpdatePreferences(ctx, PreferencePatch{NavOrder: &custom}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"sections", "messages", "search", "profile"}
+	got := store.Preferences().NavOrder
+	if len(got) != len(want) {
+		t.Fatalf("nav order = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("nav order[%d] = %q, want %q (all=%v)", i, got[i], want[i], got)
+		}
+	}
+	restored, err := Open(ctx, disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = restored.Preferences().NavOrder
+	if len(got) != len(want) || got[0] != "sections" || got[1] != "messages" || got[2] != "search" || got[3] != "profile" {
+		t.Fatalf("reopened nav order = %v, want %v", got, want)
+	}
+	// Resetting back to default clears persisted navOrder cleanly.
+	reset := []string{"search", "sections", "messages", "profile"}
+	if err := restored.UpdatePreferences(ctx, PreferencePatch{NavOrder: &reset}); err != nil {
+		t.Fatal(err)
+	}
+	if len(restored.Preferences().NavOrder) != 0 {
+		t.Fatalf("reset nav order should clear to nil, got %v", restored.Preferences().NavOrder)
+	}
+}

@@ -76,7 +76,47 @@ type Preferences struct {
 	ColorScheme string   `json:"colorScheme,omitempty"`
 	FontScale   float32  `json:"fontScale"`
 	IPv6        bool     `json:"ipv6"`
+	NavOrder    []string `json:"navOrder,omitempty"`
 	AI          AIConfig `json:"ai,omitempty"`
+}
+
+var defaultNavOrder = []string{"search", "sections", "messages", "profile"}
+
+func normalizeNavOrder(order []string) []string {
+	if len(order) == 0 {
+		return nil
+	}
+	allowed := map[string]bool{
+		"search":   true,
+		"sections": true,
+		"messages": true,
+		"profile":  true,
+	}
+	seen := make(map[string]bool, len(defaultNavOrder))
+	clean := make([]string, 0, len(defaultNavOrder))
+	for _, raw := range order {
+		id := strings.ToLower(strings.TrimSpace(raw))
+		if allowed[id] && !seen[id] {
+			seen[id] = true
+			clean = append(clean, id)
+		}
+	}
+	for _, id := range defaultNavOrder {
+		if !seen[id] {
+			clean = append(clean, id)
+		}
+	}
+	isDefault := len(clean) == len(defaultNavOrder)
+	for i := range defaultNavOrder {
+		if clean[i] != defaultNavOrder[i] {
+			isDefault = false
+			break
+		}
+	}
+	if isDefault {
+		return nil
+	}
+	return clean
 }
 
 func (p Preferences) Normalized() Preferences {
@@ -93,6 +133,7 @@ func (p Preferences) Normalized() Preferences {
 	if p.FontScale > 1.4 {
 		p.FontScale = 1.4
 	}
+	p.NavOrder = normalizeNavOrder(p.NavOrder)
 	p.AI = p.AI.Normalized()
 	return p
 }
@@ -100,11 +141,12 @@ func (p Preferences) Normalized() Preferences {
 // PreferencePatch changes only the settings named by non-nil fields. This
 // prevents a stale settings-page snapshot from overwriting an unrelated choice.
 type PreferencePatch struct {
-	Theme       *int
-	ColorScheme *string
-	FontScale   *float32
-	IPv6        *bool
-	AI          *AIConfig
+	Theme       *int      `json:"theme,omitempty"`
+	ColorScheme *string   `json:"colorScheme,omitempty"`
+	FontScale   *float32  `json:"fontScale,omitempty"`
+	IPv6        *bool     `json:"ipv6,omitempty"`
+	NavOrder    *[]string `json:"navOrder,omitempty"`
+	AI          *AIConfig `json:"ai,omitempty"`
 }
 
 type Draft struct {
@@ -171,7 +213,11 @@ func Open(ctx context.Context, backend Backend) (*Store, error) {
 func (s *Store) Preferences() Preferences {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.data.Preferences
+	p := s.data.Preferences
+	if len(p.NavOrder) > 0 {
+		p.NavOrder = append([]string(nil), p.NavOrder...)
+	}
+	return p
 }
 func (s *Store) SetPreferences(ctx context.Context, p Preferences) error {
 	return s.change(ctx, func(d *document) { d.Preferences = p.Normalized() })
@@ -190,6 +236,9 @@ func (s *Store) UpdatePreferences(ctx context.Context, patch PreferencePatch) er
 		}
 		if patch.IPv6 != nil {
 			p.IPv6 = *patch.IPv6
+		}
+		if patch.NavOrder != nil {
+			p.NavOrder = append([]string(nil), (*patch.NavOrder)...)
 		}
 		if patch.AI != nil {
 			p.AI = patch.AI.Normalized()

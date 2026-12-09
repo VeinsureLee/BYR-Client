@@ -193,6 +193,20 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
         _preferences.value = call("Preferences").getJSONObject("data")
     }
 
+    fun saveNavOrder(order: List<String>) {
+        val array = org.json.JSONArray()
+        order.forEach { array.put(it) }
+        val optimistic = runCatching { JSONObject(_preferences.value.toString()) }.getOrElse { JSONObject() }
+        optimistic.put("navOrder", array)
+        _preferences.value = optimistic
+        viewModelScope.launch {
+            runCatching {
+                val response = call("UpdatePreferences", JSONObject().put("navOrder", array))
+                response.optJSONObject("data")?.let { _preferences.value = it }
+            }
+        }
+    }
+
     suspend fun refreshAISettings() {
         try {
             _aiSettings.value = call("AISettings").optJSONObject("data") ?: JSONObject()
