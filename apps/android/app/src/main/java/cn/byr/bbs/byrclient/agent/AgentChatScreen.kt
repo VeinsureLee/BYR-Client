@@ -5,6 +5,8 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -56,6 +58,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -63,6 +67,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -152,8 +157,8 @@ internal fun AIChatPanel(
     var streamingJob by remember { mutableStateOf<Job?>(null) }
     var sendError by remember { mutableStateOf("") }
 
-    // ChatGPT-style left slide-out history drawer state.
-    val drawerWidthPx = with(density) { HistoryDrawerWidth.toPx() }
+    // WeChat-style top-down "second-floor" history & memory curtain state.
+    var viewportHeightPx by remember { mutableFloatStateOf(1f) }
     val drawerProgress = remember(epoch) { mutableFloatStateOf(0f) }
     var drawerAnimJob by remember(epoch) { mutableStateOf<Job?>(null) }
     var drawerOpen by remember(epoch) { mutableStateOf(false) }
@@ -179,17 +184,21 @@ internal fun AIChatPanel(
         }
     }
 
-    fun openDrawer() {
+    fun openDrawer(initialProgress: Float? = null) {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
+        if (initialProgress != null) {
+            drawerAnimJob?.cancel()
+            drawerProgress.floatValue = initialProgress.coerceIn(0f, 1f)
+        }
         drawerOpen = true
         historyRevision++
-        animateDrawerTo(1f, 180)
+        animateDrawerTo(1f, 240)
     }
 
     fun closeDrawer() {
         drawerOpen = false
-        animateDrawerTo(0f, 160)
+        animateDrawerTo(0f, 200)
     }
 
     BackHandler(enabled = drawerOpen) {
@@ -231,17 +240,35 @@ internal fun AIChatPanel(
     val listState = rememberLazyListState()
     var autoFollowBottom by remember(epoch, initialConversationId, initialQuoteId) { mutableStateOf(true) }
     var userTouchingList by remember { mutableStateOf(false) }
-    val pullThresholdPx = with(density) { 64.dp.toPx() }
-    val maxPullPx = with(density) { 104.dp.toPx() }
+    val pullThresholdPx = with(density) { 74.dp.toPx() }
+    val maxPullPx = with(density) { 136.dp.toPx() }
     var pullDownPx by remember(epoch) { mutableFloatStateOf(0f) }
+    var pullSnapJob by remember(epoch) { mutableStateOf<Job?>(null) }
     var pullHapticFired by remember(epoch) { mutableStateOf(false) }
     val drawerOpenState = rememberUpdatedState(drawerOpen)
+
+    fun settlePullDown() {
+        val currentPull = pullDownPx
+        if (currentPull <= 0f) return
+        pullHapticFired = false
+        if (currentPull >= pullThresholdPx) {
+            pullSnapJob?.cancel()
+            val startFraction = (currentPull / viewportHeightPx.coerceAtLeast(1f)).coerceIn(0.14f, 0.35f)
+            pullDownPx = 0f
+            openDrawer(initialProgress = startFraction)
+        } else {
+            pullSnapJob?.cancel()
+            pullSnapJob = scope.launch {
+                animate(currentPull, 0f, animationSpec = tween(180, easing = DrawerSlideEasing)) { value, _ ->
+                    pullDownPx = value
+                }
+            }
+        }
+    }
+
     LaunchedEffect(userTouchingList) {
         if (!userTouchingList && pullDownPx > 0f) {
-            val trigger = pullDownPx >= pullThresholdPx
-            pullDownPx = 0f
-            pullHapticFired = false
-            if (trigger) openDrawer()
+            settlePullDown()
         }
     }
     val followScrollConnection = remember(listState, pullThresholdPx, maxPullPx) {
@@ -251,6 +278,7 @@ internal fun AIChatPanel(
                     autoFollowBottom = false
                 }
                 if (source == NestedScrollSource.UserInput && pullDownPx > 0f && available.y < 0f) {
+                    pullSnapJob?.cancel()
                     val next = (pullDownPx + available.y * 0.65f).coerceAtLeast(0f)
                     if (next < pullThresholdPx) pullHapticFired = false
                     pullDownPx = next
@@ -271,7 +299,8 @@ internal fun AIChatPanel(
                     available.y > 0.5f &&
                     !listState.canScrollBackward
                 ) {
-                    val next = (pullDownPx + available.y * 0.48f).coerceAtMost(maxPullPx)
+                    pullSnapJob?.cancel()
+                    val next = (pullDownPx + available.y * 0.52f).coerceAtMost(maxPullPx)
                     if (next >= pullThresholdPx && !pullHapticFired) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         pullHapticFired = true
@@ -286,10 +315,7 @@ internal fun AIChatPanel(
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (pullDownPx > 0f) {
-                    val trigger = pullDownPx >= pullThresholdPx
-                    pullDownPx = 0f
-                    pullHapticFired = false
-                    if (trigger) openDrawer()
+                    settlePullDown()
                     return available
                 }
                 return Velocity.Zero
@@ -315,7 +341,7 @@ internal fun AIChatPanel(
     if (toolbarRoute != null) {
         ReadingToolbarExtra(toolbarRoute) {
             IconButton(
-                onClick = ::openDrawer,
+                onClick = { if (drawerOpen) closeDrawer() else openDrawer() },
                 modifier = Modifier.size(44.dp).testTag("ai-history-entry"),
             ) {
                 Icon(Icons.Default.Menu, contentDescription = "历史对话", modifier = Modifier.size(20.dp))
@@ -533,65 +559,63 @@ internal fun AIChatPanel(
         streamingJob = job
     }
 
-    // Horizontal swipes belong strictly to the root HorizontalPager so reordering
-    // the Search tab never collides with history gestures. When the drawer is
-    // already open, a leftward drag still slides it shut smoothly.
-    val drawerGestureModifier = Modifier.pointerInput(drawerWidthPx) {
-        val slop = (viewConfiguration.touchSlop * 0.75f).coerceAtLeast(8f)
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            if (!drawerOpenState.value) return@awaitEachGesture
-            var claimed = false
-            var last = down.position
-            var lastTime = down.uptimeMillis
-            var velocityX = 0f
-            var travelX = 0f
-            var travelY = 0f
-            var claimX = 0f
-            var start = drawerProgress.floatValue
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Main)
-                if (event.changes.size != 1) break
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                if (!change.pressed) {
-                    if (claimed) change.consume()
-                    break
-                }
-                if (!claimed && change.isConsumed) break
-                val delta = change.position - last
-                val dt = (change.uptimeMillis - lastTime).coerceAtLeast(1L)
-                if (abs(delta.x) > 0.1f) {
-                    val instVx = delta.x / dt.toFloat() // px / ms
-                    velocityX = if (velocityX == 0f) instVx else (velocityX * 0.45f + instVx * 0.55f)
-                }
-                last = change.position
-                lastTime = change.uptimeMillis
-                travelX += delta.x
-                travelY += delta.y
-                if (!claimed) {
-                    if (abs(travelX) > slop || abs(travelY) > slop) {
-                        val horizontal = abs(travelX) > abs(travelY) * 1.05f
-                        if (!horizontal || travelX >= 0f) break
-                        claimed = true
-                        drawerAnimJob?.cancel()
-                        start = drawerProgress.floatValue
-                        claimX = travelX
+    Box(
+        Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .onSizeChanged { viewportHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+            .testTag("ai-chat-panel"),
+    ) {
+        // WeChat-style "second-floor" top backdrop revealed smoothly as the
+        // user pulls down at the top of the conversation.
+        if (pullDownPx > 1f && !drawerOpen) {
+            val fraction = (pullDownPx / pullThresholdPx).coerceIn(0f, 1f)
+            val ready = pullDownPx >= pullThresholdPx
+            val dotColor = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+            val topTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f * fraction)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(with(density) { pullDownPx.toDp() })
+                    .background(Brush.verticalGradient(listOf(topTint, MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f * fraction))))
+                    .testTag("ai-pull-history-hint"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.graphicsLayer { alpha = (fraction * 1.35f).coerceIn(0f, 1f) },
+                ) {
+                    Canvas(Modifier.width(52.dp).height(14.dp)) {
+                        val cy = size.height / 2f
+                        val cx = size.width / 2f
+                        val centerRadius = (2.4.dp + 1.8.dp * fraction).toPx()
+                        val sideProgress = ((fraction - 0.22f) / 0.78f).coerceIn(0f, 1f)
+                        val sideOffset = 14.dp.toPx() * sideProgress
+                        val sideRadius = (2.8.dp * sideProgress).toPx()
+                        drawCircle(color = dotColor, radius = centerRadius, center = Offset(cx, cy))
+                        if (sideRadius > 0.5f) {
+                            drawCircle(color = dotColor, radius = sideRadius, center = Offset(cx - sideOffset, cy))
+                            drawCircle(color = dotColor, radius = sideRadius, center = Offset(cx + sideOffset, cy))
+                        }
+                    }
+                    if (pullDownPx > with(density) { 28.dp.toPx() }) {
+                        Text(
+                            if (ready) "松手进入历史与记忆" else "继续下拉查看历史与记忆",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
-                if (claimed) {
-                    change.consume()
-                    drawerProgress.floatValue = (start + (travelX - claimX) / drawerWidthPx).coerceIn(0f, 1f)
-                }
-            }
-            if (claimed) {
-                val keepOpen = drawerProgress.floatValue > 0.86f && velocityX >= -0.25f
-                if (keepOpen) openDrawer() else closeDrawer()
             }
         }
-    }
 
-    Box(Modifier.fillMaxSize().clipToBounds().then(drawerGestureModifier).testTag("ai-chat-panel")) {
-        Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { translationY = pullDownPx }
+                .background(MaterialTheme.colorScheme.background),
+        ) {
             if (loadingHistory) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
@@ -629,7 +653,7 @@ internal fun AIChatPanel(
                         item(key = "ai-scroll-header") {
                             Column(Modifier.fillMaxWidth()) {
                                 if (scrollableHeader != null) {
-                                    scrollableHeader(::openDrawer, ::startNewChat)
+                                    scrollableHeader({ openDrawer() }, ::startNewChat)
                                 } else {
                                     Row(
                                         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
@@ -637,7 +661,7 @@ internal fun AIChatPanel(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         TextButton(
-                                            onClick = ::openDrawer,
+                                            onClick = { openDrawer() },
                                             modifier = Modifier.defaultMinSize(minHeight = 44.dp).testTag("ai-history-entry"),
                                         ) {
                                             Icon(Icons.Default.Menu, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -693,38 +717,6 @@ internal fun AIChatPanel(
 
                     item(key = "ai-bottom-anchor") {
                         Spacer(Modifier.height(1.dp))
-                    }
-                }
-
-                if (pullDownPx > 4f && !drawerOpen) {
-                    val fraction = (pullDownPx / pullThresholdPx).coerceIn(0f, 1f)
-                    val ready = pullDownPx >= pullThresholdPx
-                    Surface(
-                        color = if (ready) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = if (ready) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shadowElevation = 2.dp,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 8.dp)
-                            .graphicsLayer {
-                                translationY = pullDownPx * 0.35f - 12.dp.toPx() * (1f - fraction)
-                                alpha = (fraction * 1.4f).coerceIn(0f, 1f)
-                            }
-                            .testTag("ai-pull-history-hint"),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(Icons.Default.Menu, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Text(
-                                if (ready) "松开打开历史对话" else "继续下拉查看历史对话",
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
                     }
                 }
 
@@ -789,7 +781,7 @@ internal fun AIChatPanel(
         if (progress > 0.005f || drawerOpen) {
             AgentHistoryDrawerOverlay(
                 progress = progress,
-                drawerWidthPx = drawerWidthPx,
+                viewportHeightPx = viewportHeightPx,
                 drawerSearch = drawerSearch,
                 onSearchChange = { drawerSearch = it },
                 drawerLoading = drawerLoading,
@@ -798,6 +790,18 @@ internal fun AIChatPanel(
                 activeConversationId = conversationId,
                 onNewChat = ::startNewChat,
                 onClose = ::closeDrawer,
+                onDragUpDelta = { deltaY ->
+                    drawerAnimJob?.cancel()
+                    val h = viewportHeightPx.coerceAtLeast(1f)
+                    drawerProgress.floatValue = (drawerProgress.floatValue + deltaY / h).coerceIn(0f, 1f)
+                },
+                onDragUpRelease = { velocityY ->
+                    if (drawerProgress.floatValue < 0.86f || velocityY < -420f) {
+                        closeDrawer()
+                    } else {
+                        animateDrawerTo(1f, 160)
+                    }
+                },
                 onSelectConversation = ::selectConversation,
                 onDeleteItem = { deletingHistory = it },
                 onRequestClearAll = { confirmClearHistory = true },
