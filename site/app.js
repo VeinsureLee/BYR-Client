@@ -22,6 +22,7 @@
     if (themeStatus) {
       themeStatus.textContent = "当前配色：" + (SCHEME_NAMES[scheme] || "北邮蓝") + " · " + (mode === "dark" ? "深色" : "浅色");
     }
+    if (modeToggle) modeToggle.setAttribute("aria-pressed", String(mode === "dark"));
   }
 
   swatches.forEach(function (btn) {
@@ -44,64 +45,63 @@
 
   syncThemeUI();
 
-  // Smooth sliding tab switcher
-  var tabsBar = document.querySelector(".tabs-bar");
-  var indicator = document.querySelector(".tabs-indicator");
-  var tabBtns = Array.prototype.slice.call(document.querySelectorAll(".tab-btn"));
-  var panels = Array.prototype.slice.call(document.querySelectorAll(".tab-panel"));
+  document.querySelectorAll("[data-tabs]").forEach(function (group) {
+    var bar = group.querySelector('[role="tablist"]');
+    var buttons = Array.from(bar.querySelectorAll('[role="tab"]'));
+    var panels = buttons.map(function (button) {
+      return document.getElementById(button.getAttribute("aria-controls"));
+    });
+    var indicator = bar.querySelector(".tabs-indicator");
+    var selected = Math.max(0, buttons.findIndex(function (button) {
+      return button.getAttribute("aria-selected") === "true";
+    }));
 
-  function moveIndicator(activeBtn) {
-    if (!indicator || !activeBtn || !tabsBar) return;
-    var barRect = tabsBar.getBoundingClientRect();
-    var btnRect = activeBtn.getBoundingClientRect();
-    indicator.style.width = btnRect.width + "px";
-    indicator.style.transform = "translateX(" + (btnRect.left - barRect.left - 4) + "px)";
-  }
+    function moveIndicator() {
+      if (!indicator) return;
+      var button = buttons[selected];
+      indicator.style.width = button.offsetWidth + "px";
+      indicator.style.transform = "translateX(" + (button.offsetLeft - 4) + "px)";
+    }
 
-  function activateTab(tabId) {
-    var activeBtn = null;
-    tabBtns.forEach(function (btn) {
-      var match = btn.getAttribute("data-tab") === tabId;
-      btn.classList.toggle("is-active", match);
-      btn.setAttribute("aria-selected", match ? "true" : "false");
-      if (match) activeBtn = btn;
-    });
-    panels.forEach(function (panel) {
-      var match = panel.id === "panel-" + tabId;
-      panel.hidden = !match;
-      panel.classList.toggle("is-active", match);
-    });
-    if (activeBtn) moveIndicator(activeBtn);
-  }
+    function activate(index) {
+      selected = index;
+      buttons.forEach(function (button, position) {
+        var active = position === index;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-selected", String(active));
+        button.tabIndex = active ? 0 : -1;
+        panels[position].hidden = !active;
+      });
+      moveIndicator();
+    }
 
-  tabBtns.forEach(function (btn, idx) {
-    btn.addEventListener("click", function () {
-      activateTab(btn.getAttribute("data-tab"));
+    buttons.forEach(function (button, index) {
+      button.addEventListener("click", function () { activate(index); });
+      button.addEventListener("keydown", function (event) {
+        var next;
+        switch (event.key) {
+          case "ArrowLeft": next = (index + buttons.length - 1) % buttons.length; break;
+          case "ArrowRight": next = (index + 1) % buttons.length; break;
+          case "Home": next = 0; break;
+          case "End": next = buttons.length - 1; break;
+          default: return;
+        }
+        event.preventDefault();
+        activate(next);
+        buttons[next].focus();
+      });
     });
-    btn.addEventListener("keydown", function (e) {
-      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-        e.preventDefault();
-        var next = (idx + (e.key === "ArrowRight" ? 1 : -1) + tabBtns.length) % tabBtns.length;
-        tabBtns[next].focus();
-        activateTab(tabBtns[next].getAttribute("data-tab"));
-      }
-    });
+
+    if (indicator) {
+      requestAnimationFrame(moveIndicator);
+      window.addEventListener("resize", moveIndicator);
+    }
   });
-
-  window.addEventListener("resize", function () {
-    var current = document.querySelector(".tab-btn.is-active");
-    if (current) moveIndicator(current);
-  });
-
-  if (tabBtns.length) {
-    requestAnimationFrame(function () {
-      moveIndicator(document.querySelector(".tab-btn.is-active") || tabBtns[0]);
-    });
-  }
 
   // Highlight visitor's OS download card
   function detectOS() {
     var ua = (navigator.userAgent || "").toLowerCase();
+    if (/iphone|ipad|ipod/.test(ua) || (ua.indexOf("macintosh") !== -1 && navigator.maxTouchPoints > 1)) return null;
     if (ua.indexOf("android") !== -1) return "android";
     if (ua.indexOf("win") !== -1) return "windows";
     if (ua.indexOf("mac") !== -1) return "macos";
@@ -110,19 +110,9 @@
   }
 
   var detectedOS = detectOS();
-  var OS_LABELS = {
-    windows: "Windows",
-    macos: "macOS",
-    linux: "Linux",
-    android: "Android"
-  };
   if (detectedOS) {
     var card = document.querySelector('.dl-card[data-os="' + detectedOS + '"]');
     if (card) card.classList.add("is-recommended");
-    var ctaLabel = document.getElementById("primary-download-label");
-    if (ctaLabel) {
-      ctaLabel.textContent = "下载 " + OS_LABELS[detectedOS] + " 版";
-    }
   }
 
   // Copy commands button
@@ -164,7 +154,7 @@
     .then(function (data) {
       if (!data || !data.tag_name) return;
       var tag = data.tag_name;
-      ["nav-version", "hero-version", "dl-version"].forEach(function (id) {
+      ["nav-version", "dl-version"].forEach(function (id) {
         var el = document.getElementById(id);
         if (el) el.textContent = tag;
       });
