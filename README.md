@@ -13,7 +13,7 @@
   <a href="https://github.com/VeinsureLee/BYR-Client/network/members">
     <img src="https://img.shields.io/github/forks/VeinsureLee/BYR-Client?style=for-the-badge&logo=git&label=Forks&color=0EA5E9" alt="GitHub Forks" />
   </a>
-  <a href="https://github.com/VeinsureLee/BYR-Client/releases">
+  <a href="https://github.com/VeinsureLee/BYR-Client/releases/latest">
     <img src="https://img.shields.io/github/v/release/VeinsureLee/BYR-Client?style=for-the-badge&logo=rocket&label=Release&color=10B981" alt="Latest Release" />
   </a>
   <a href="https://github.com/VeinsureLee/BYR-Client/actions/workflows/ci.yml">
@@ -39,7 +39,7 @@
   ·
   <a href="https://awesomemygo.dev/apps/byr-client">Awesome MyGo 收录页</a>
   ·
-  <a href="https://github.com/VeinsureLee/BYR-Client/releases">下载 v0.6.4</a>
+  <a href="https://github.com/VeinsureLee/BYR-Client/releases/latest">下载最新版</a>
   ·
   <a href="#论坛里的-ai-问答">AI 问答</a>
   ·
@@ -60,7 +60,7 @@
 
 把大模型与论坛上下文自然衔接在一起：读到哪一层就能直接追问，也可以让 AI 去浏览十大、查看版面热度、检索你收藏或读过的帖子。
 
-AI 问答与手势演示来自 v0.6.4 之后的开发版。截图和录屏里的账号、帖文、私信及 AI 回答使用本地虚构数据。
+Android 和桌面端自 v1.0.0 起支持 AI 问答。截图和录屏里的账号、帖文、私信及 AI 回答使用本地虚构数据。
 
 - **带着楼层或用户直接开问**：读帖遇到长文、热议或陌生概念，在楼层上左滑（桌面端点击楼层「问 AI」）即可带上该楼内容开启新对话，并给出贴合当前内容的推荐问法；在用户主页也能一键围绕公开资料与发帖记录提问。回答中提到的帖子、楼层和用户均生成可点击链接，点一下直接跳回原处。
 - **实时查论坛，也可连外网**：内置只读论坛检索工具，AI 可按需查询今日十大、各版面实时热度、关键词或作者搜帖、多页楼层正文，以及当前登录账号自己的收藏夹与最近阅读历史；需要补充外部信息时可随时开启联网搜索。所有论坛工具均为只读，不会代发帖或修改账号数据。
@@ -131,7 +131,7 @@ AI 问答与手势演示来自 v0.6.4 之后的开发版。截图和录屏里的
 | 平台 | 实现方式 | 当前投入与定位 | 实际测试状态 |
 | --- | --- | --- | --- |
 | **Android** | Kotlin + Jetpack Compose + gomobile AAR | **当前主要维护端**，优先迭代移动端手势与阅读细节 | 提供 ARM64 APK；已完成模拟器与真机日常使用验证 |
-| **Windows** | MyGo v0.9.1（[Awesome MyGo 收录](https://awesomemygo.dev/apps/byr-client)） | **桌面辅助维护**，开发版提供宽屏阅读与流式 AI 问答 | 已通过本地单测与原生窗口验证，发布 x64 安装包 |
+| **Windows** | MyGo v0.9.1（[Awesome MyGo 收录](https://awesomemygo.dev/apps/byr-client)） | **桌面辅助维护**，支持宽屏阅读与流式 AI 问答 | 已通过本地单测与原生窗口验证，发布 x64 安装包 |
 | **macOS** | MyGo v0.9.1 | 仅提供跨平台构建产物 | CI 自动打包 Universal 压缩包，**尚未跑过实机端测** |
 | **Linux** | MyGo v0.9.1 | 仅提供跨平台构建产物 | CI 自动打包 x64 便携包，**尚未跑过实机端测** |
 | **iOS** | — | **暂未开发** | 无客户端产物，**未进行端测**（纯 Go 核心已解耦，预留后续扩展基础） |
@@ -240,5 +240,5 @@ dist/desktop/windows-amd64/
 ---
 
 <div align="center">
-<sub>BYR Client 为开源非官方北邮人论坛客户端 · 当前版本 v0.6.4</sub>
+<sub>BYR Client 为开源非官方北邮人论坛客户端</sub>
 </div>
