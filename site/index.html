@@ -157,7 +157,7 @@
           </div>
           <div class="practice-stage">
             <div class="practice-device">
-              <div data-thread-screen>
+              <div class="practice-reading-page" data-thread-screen>
                 <div class="practice-appbar"><strong>阅读帖子</strong><span>学业交流</span></div>
                 <div class="practice-screen-body">
                   <p class="practice-thread-title">Go 实验里的 channel 为什么会卡住？</p>
@@ -166,11 +166,12 @@
                     <div class="practice-floor" data-swipe-floor>
                       <strong>#1 · 并发小助手</strong>
                       <p>一个 worker 还在等 channel 的下一个值。所有发送者退出后，要记得由发送方关闭 channel。</p>
+                      <div class="practice-hint practice-swipe-hint" aria-hidden="true">左滑楼层</div>
                     </div>
                   </div>
                 </div>
               </div>
-              <div data-quote-screen hidden>
+              <div class="practice-reading-page" data-quote-screen hidden>
                 <div class="practice-appbar"><strong>AI 问答</strong><span>新对话</span></div>
                 <div class="practice-screen-body">
                   <blockquote class="practice-bubble practice-quote">
@@ -201,6 +202,7 @@
               </div>
               <div class="practice-history-stage" data-history-stage>
                 <div class="practice-screen-body" data-history-chat>
+                  <div class="practice-hint practice-history-hint" aria-hidden="true">从顶部下拉</div>
                   <p class="practice-bubble practice-question">今天有哪些值得读的帖子？</p>
                   <p class="practice-bubble practice-answer">可以先看「Go 实验里的 channel」和「两校区的晚间自习地点」。</p>
                 </div>
@@ -210,7 +212,7 @@
                     <li>今天有哪些值得读的帖子？</li>
                     <li>两校区的晚间自习地点</li>
                   </ul>
-                  <span class="practice-curtain-tip">↑ 上滑返回对话</span>
+                  <div class="practice-hint practice-curtain-tip" aria-hidden="true">上滑返回对话</div>
                 </div>
               </div>
             </div>
@@ -235,6 +237,7 @@
                 <div><strong>校园生活</strong><span>两校区的晚间自习地点</span></div>
               </div>
               <p class="practice-home">默认首页 <strong data-nav-home>搜索</strong></p>
+              <div class="practice-hint practice-nav-hint" data-nav-hint aria-hidden="true">长按后左右拖动</div>
               <div class="practice-nav" data-practice-nav role="group" aria-label="可调整顺序的底栏标签">
                 <button type="button" data-nav-item aria-pressed="true"><span aria-hidden="true">⌕</span><span class="practice-nav-label">搜索</span></button>
                 <button type="button" data-nav-item aria-pressed="false"><span aria-hidden="true">≡</span><span class="practice-nav-label">分区</span></button>

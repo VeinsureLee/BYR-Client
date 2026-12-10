@@ -1,5 +1,7 @@
 :root,
 :root[data-theme="light"] {
+  --android-screen-ratio: 560 / 1239;
+  --android-screen-width: 240px;
   --bg: #f4f6f8;
   --surface: #ffffff;
   --surface-hover: #edf1f5;
@@ -351,7 +353,7 @@ a {
 }
 
 .hero-visual a {
-  width: min(216px, 100%);
+  width: min(var(--android-screen-width), 100%);
   border-radius: 23px;
 }
 
@@ -359,9 +361,8 @@ a {
   display: block;
   width: 100%;
   height: auto;
-  border: 5px solid var(--surface);
   border-radius: 23px;
-  box-shadow: 0 12px 28px rgba(20, 43, 75, 0.17);
+  box-shadow: 0 0 0 5px var(--surface), 0 12px 28px rgba(20, 43, 75, 0.17);
 }
 
 .hero-visual figcaption {
@@ -621,7 +622,7 @@ a {
 
 .demo-card {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: var(--android-screen-width) minmax(0, 1fr);
   gap: 20px;
   align-items: center;
   margin: 0;
@@ -636,8 +637,9 @@ a {
 .demo-video {
   display: block;
   margin: 0 auto;
-  width: min(220px, 100%);
+  width: min(var(--android-screen-width), 100%);
   height: auto;
+  aspect-ratio: var(--android-screen-ratio);
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--bg);
@@ -758,8 +760,10 @@ a {
 }
 
 .practice-device {
-  width: min(320px, 100%);
-  min-height: 299px;
+  display: flex;
+  flex-direction: column;
+  width: min(var(--android-screen-width), 100%);
+  aspect-ratio: var(--android-screen-ratio);
   overflow: clip;
   border: 1px solid var(--border);
   border-radius: 20px;
@@ -768,12 +772,24 @@ a {
   font-size: 13px;
 }
 
+.practice-device::after {
+  content: "";
+  align-self: center;
+  flex: 0 0 3px;
+  width: 36px;
+  margin: 6px 0 7px;
+  border-radius: 4px;
+  background: var(--text-faint);
+  opacity: 0.56;
+}
+
 .practice-device :focus-visible {
   outline-offset: -3px;
 }
 
 .practice-appbar {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
@@ -801,6 +817,19 @@ a {
   padding: 14px;
 }
 
+.practice-reading-page {
+  flex: 1;
+}
+
+.practice-hint {
+  display: flex;
+  align-items: center;
+  color: var(--text-faint);
+  font-size: 12px;
+  pointer-events: none;
+  user-select: none;
+}
+
 .practice-thread-title {
   margin: 0 0 12px;
   font-size: 16px;
@@ -808,7 +837,7 @@ a {
 }
 
 .practice-swipe-row {
-  --ask-width: 76px;
+  --ask-width: 26%;
   position: relative;
   overflow: clip;
   border: 1px solid var(--border);
@@ -857,6 +886,16 @@ a {
   --swipe-offset: calc(-1 * var(--ask-width));
 }
 
+.practice-swipe-hint {
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.practice-swipe-row.is-tracking .practice-swipe-hint,
+.practice-swipe-row.is-revealed .practice-swipe-hint {
+  visibility: hidden;
+}
+
 .practice-bubble {
   margin: 0;
   padding: 10px 12px;
@@ -871,11 +910,22 @@ a {
 
 .practice-history-stage {
   position: relative;
-  min-height: 246px;
+  flex: 1;
+  min-height: 0;
   overflow: clip;
-  cursor: grab;
-  touch-action: none;
   user-select: none;
+}
+
+.practice-history-stage [data-history-chat],
+.practice-history-stage.is-open {
+  touch-action: none;
+  cursor: grab;
+}
+
+.practice-history-hint {
+  justify-content: center;
+  min-height: 36px;
+  margin: -6px 0 8px;
 }
 
 .practice-question {
@@ -920,9 +970,9 @@ a {
 }
 
 .practice-curtain-tip {
+  justify-content: center;
+  min-height: 40px;
   margin-top: auto;
-  text-align: center;
-  color: var(--text-muted);
 }
 
 .practice-history-stage.is-open .practice-curtain {
@@ -937,6 +987,8 @@ a {
 
 .practice-feed {
   display: grid;
+  flex: 1;
+  align-content: start;
   gap: 7px;
 }
 
@@ -962,10 +1014,17 @@ a {
   color: var(--accent-ink);
 }
 
+.practice-nav-hint {
+  justify-content: center;
+  min-height: 32px;
+  padding: 4px;
+}
+
 .practice-nav {
   display: grid;
+  flex-shrink: 0;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  padding-block: 6px;
+  padding-block: 2px;
   border-top: 1px solid var(--border);
   background: var(--surface);
   user-select: none;

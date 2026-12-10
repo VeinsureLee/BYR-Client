@@ -132,6 +132,7 @@
     const nav = panel.querySelector("[data-practice-nav]");
     const fixed = nav.querySelector("[data-nav-fixed]");
     const home = panel.querySelector("[data-nav-home]");
+    const hint = panel.querySelector("[data-nav-hint]");
     const status = panel.querySelector("[data-practice-status]");
     const moves = Array.from(panel.querySelectorAll("[data-nav-move]"));
     const slots = [0, 1, 3, 4];
@@ -193,6 +194,7 @@
           if (panel.hidden) return;
           drag.ready = true;
           item.classList.add("is-dragging");
+          hint.textContent = "拖到新位置后松手";
         }, 450);
         return drag;
       }, (drag, dx, dy) => {
@@ -214,6 +216,7 @@
         clearTimeout(drag.timer);
         item.classList.remove("is-dragging");
         item.style.removeProperty("--nav-offset");
+        hint.textContent = "长按后左右拖动";
         if (canceled || drag.from === drag.to) {
           placeItems(order);
           return;
