@@ -149,6 +149,7 @@ class MainActivity : ComponentActivity() {
             val username by forum.username.collectAsStateWithLifecycle()
             val epoch by forum.sessionEpoch.collectAsStateWithLifecycle()
             val preferences by forum.preferences.collectAsStateWithLifecycle()
+            val clientUpdate by forum.clientUpdate.collectAsStateWithLifecycle()
             val dark = when (preferences.optInt("theme")) {
                 1 -> false
                 2 -> true
@@ -177,6 +178,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    clientUpdate.available?.let { ClientUpdateDialog(it, forum::dismissClientUpdate) }
                 }
             }
         }

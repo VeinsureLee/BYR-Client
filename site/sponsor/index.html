@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-scheme="byr-blue">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>赞助 BYR Client</title>
+  <meta name="description" content="通过支付宝扫码或微信赞赏支持 BYR Client 的开源开发和维护。" />
+  <link rel="icon" type="image/png" href="../assets/icon.png" />
+  <script src="../theme.js"></script>
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body class="sponsor-page">
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="../">
+        <img class="brand-icon" src="../assets/icon.png" alt="" width="28" height="28" />
+        <span class="brand-name">BYR Client</span>
+      </a>
+      <a class="btn btn-secondary" href="../">返回首页</a>
+    </div>
+  </header>
+
+  <main class="container sponsor-main">
+    <div class="sponsor-intro">
+      <h1>支持 BYR Client</h1>
+      <p>如果 BYR Client 让你的论坛阅读更顺手，欢迎支持项目的开发与维护。</p>
+    </div>
+
+    <section class="sponsor-methods" aria-labelledby="personal-sponsor-title">
+      <h2 id="personal-sponsor-title">个人赞助</h2>
+      <ul class="sponsor-method-list">
+        <li class="sponsor-method">
+          <h3>支付宝</h3>
+          <button class="btn btn-primary" type="button" data-sponsor-method="支付宝" data-sponsor-qr="../assets/alipay-sponsor.png" aria-haspopup="dialog" aria-controls="sponsor-dialog">查看支付宝二维码</button>
+        </li>
+        <li class="sponsor-method">
+          <h3>微信赞赏</h3>
+          <button class="btn btn-primary" type="button" data-sponsor-method="微信" data-sponsor-qr="../assets/wechat-appreciation.png" aria-haspopup="dialog" aria-controls="sponsor-dialog">查看微信赞赏码</button>
+        </li>
+      </ul>
+    </section>
+  </main>
+
+  <dialog class="sponsor-dialog" id="sponsor-dialog" aria-labelledby="sponsor-dialog-title">
+    <div class="sponsor-dialog-content">
+      <div class="sponsor-dialog-heading">
+        <h2 id="sponsor-dialog-title">赞助二维码</h2>
+        <form method="dialog">
+          <button type="submit" class="icon-btn sponsor-dialog-close" aria-label="关闭二维码" autofocus>×</button>
+        </form>
+      </div>
+      <div class="sponsor-code">
+        <p class="sponsor-placeholder" id="sponsor-code-status" role="status">正在加载二维码…</p>
+      </div>
+      <p class="sponsor-instructions" id="sponsor-instructions" hidden></p>
+    </div>
+  </dialog>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>BYR Client · 开源北邮人论坛客户端</span>
+      <div class="footer-links">
+        <a href="https://github.com/VeinsureLee/BYR-Client">GitHub 源码</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./sponsor.js" defer></script>
+</body>
+</html>

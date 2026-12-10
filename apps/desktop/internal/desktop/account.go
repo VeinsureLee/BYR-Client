@@ -540,6 +540,13 @@ func (a *App) settingsView(c *ui.Context) {
 				ui.Text(c, "关于").FontSize(16).Bold()
 				ui.Text(c, "BYR Client · "+a.Version).FontSize(12).TextColor(c.Theme().TextMuted)
 				ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+					label := "检查客户端更新"
+					if a.checkingClientUpdate {
+						label = "正在检查更新"
+					}
+					if a.control(c, label, "refresh", quiet).Disabled(a.checkingClientUpdate).Clicked() {
+						a.checkForClientUpdate(true)
+					}
 					a.action(c, "查看论坛发布信息", "clock", quiet, func() {
 						a.run("查询发布信息", func(ctx context.Context) (func(), error) {
 							v, err := a.Core.Version(ctx, false)

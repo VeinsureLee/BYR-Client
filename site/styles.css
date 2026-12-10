@@ -1329,6 +1329,148 @@ a {
   color: var(--text);
 }
 
+/* Sponsorship */
+.sponsor-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.sponsor-main {
+  flex: 1;
+  width: min(760px, calc(100% - 32px));
+  padding-block: clamp(36px, 6vw, 72px);
+}
+
+.sponsor-intro h1 {
+  margin: 0 0 16px;
+  font-size: clamp(32px, 5vw, 44px);
+  line-height: 1.18;
+  letter-spacing: -0.025em;
+}
+
+.sponsor-intro p {
+  max-width: 34em;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 17px;
+}
+
+.sponsor-methods {
+  margin-top: 36px;
+  padding-top: 24px;
+  border-top: 1px solid var(--border);
+}
+
+.sponsor-methods h2 {
+  margin: 0 0 16px;
+  font-size: 23px;
+  line-height: 1.3;
+}
+
+.sponsor-method-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sponsor-method {
+  display: grid;
+  justify-items: start;
+  align-content: start;
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.sponsor-method h3 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.sponsor-page:has(.sponsor-dialog[open]) {
+  overflow: hidden;
+}
+
+.sponsor-dialog {
+  width: min(360px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+.sponsor-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.6);
+}
+
+.sponsor-dialog-content {
+  padding: 18px;
+}
+
+.sponsor-dialog-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sponsor-dialog-heading h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.sponsor-dialog-close {
+  width: 44px;
+  height: 44px;
+  font-size: 24px;
+  line-height: 1;
+}
+
+.sponsor-code {
+  width: min(256px, 100%);
+  margin: 16px auto 0;
+}
+
+.sponsor-code img:not([hidden]) {
+  display: block;
+  width: 100%;
+  height: auto;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.sponsor-placeholder:not([hidden]) {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  margin: 0;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--text-faint);
+  font-size: 14px;
+}
+
+.sponsor-instructions {
+  margin: 14px 0 0;
+  color: var(--text-muted);
+  font-size: 14px;
+  text-align: center;
+}
+
 /* Footer */
 .footer {
   margin-top: 32px;
@@ -1398,6 +1540,9 @@ a {
 }
 
 @media (max-width: 680px) {
+  .sponsor-method-list {
+    grid-template-columns: 1fr;
+  }
   .hero {
     grid-template-columns: 1fr;
     gap: 22px;

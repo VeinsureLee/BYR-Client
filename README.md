@@ -48,6 +48,8 @@
   <a href="#平台与测试状态">平台说明</a>
   ·
   <a href="#开发与构建">本地构建</a>
+  ·
+  <a href="#赞助">赞助</a>
 </p>
 
 </div>
@@ -133,6 +135,8 @@ AI 问答与手势演示来自 v0.6.4 之后的开发版。截图和录屏里的
 | **macOS** | MyGo v0.9.1 | 仅提供跨平台构建产物 | CI 自动打包 Universal 压缩包，**尚未跑过实机端测** |
 | **Linux** | MyGo v0.9.1 | 仅提供跨平台构建产物 | CI 自动打包 x64 便携包，**尚未跑过实机端测** |
 | **iOS** | — | **暂未开发** | 无客户端产物，**未进行端测**（纯 Go 核心已解耦，预留后续扩展基础） |
+
+支持的 Android 和桌面客户端会在启动时检查 GitHub Releases。发现适用于当前设备的新版时会询问是否下载，确认后由浏览器打开对应的更新包。也可以在应用的「设置 → 关于」手动检查客户端更新。Android 覆盖安装要求新旧 APK 使用兼容的签名证书。
 
 <div align="center">
   <img src="docs/assets/desktop-ai-workspace.webp" width="760" alt="Windows 桌面端 AI 问答工作区" />
@@ -222,6 +226,16 @@ dist/desktop/windows-amd64/
 - [功能迁移与验收范围](docs/总体架构/功能迁移与验收范围.md)
 - [Android 工程与命令](apps/android/README.md) · [原生客户端与真机测试方案](docs/客户端/安卓/原生客户端与真机测试方案.md) · [实机验证记录](docs/客户端/安卓/客户端与实机验证记录.md)
 - [模块检查与打包流程](docs/构建与发布/模块检查与打包流程.md)
+- [更新日志](docs/构建与发布/更新日志.md)
+
+## 赞助
+
+如果 BYR Client 对你有帮助，欢迎通过支付宝扫码或微信赞赏支持项目的开发与维护。[项目赞助页](https://veinsurelee.github.io/BYR-Client/sponsor/)
+
+维护者可按以下路径放置收款码图片。网站发布后，点击对应按钮即可在弹窗中显示二维码。
+
+- 支付宝 `site/assets/alipay-sponsor.png`
+- 微信赞赏 `site/assets/wechat-appreciation.png`
 
 ---
 

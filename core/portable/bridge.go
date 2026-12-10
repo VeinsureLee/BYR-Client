@@ -316,6 +316,8 @@ func describeError(err error, write bool) failure {
 		return failure{"canceled", "操作已取消"}
 	case errors.Is(err, application.ErrStaleSession):
 		return failure{"stale_session", "账号会话已切换"}
+	case errors.Is(err, application.ErrClientUpdateUnavailable):
+		return failure{"update_unavailable", err.Error()}
 	case errors.Is(err, forum.ErrUnauthenticated):
 		return failure{"unauthenticated", "请重新登录"}
 	case errors.As(err, &api):

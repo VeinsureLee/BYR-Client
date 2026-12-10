@@ -45,6 +45,8 @@ type App struct {
 	cancel                  context.CancelFunc
 	serial                  uint64
 	closed, busy, restoring bool
+	checkingClientUpdate    bool
+	clientUpdate            *application.ClientUpdate
 	refreshing              bool
 	threadRefreshPending    bool
 	threadForceTop          bool
@@ -171,6 +173,7 @@ func (a *App) Start() {
 			}
 		}, err
 	})
+	a.checkForClientUpdate(false)
 }
 func (a *App) Close() {
 	if a.closed {
@@ -443,6 +446,7 @@ func (a *App) View(c *ui.Context) {
 			a.infoText = ""
 		}
 	}
+	a.clientUpdateModal(c)
 }
 
 func (a *App) pageErrorView(c *ui.Context) {

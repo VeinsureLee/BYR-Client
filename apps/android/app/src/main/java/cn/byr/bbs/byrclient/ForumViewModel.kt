@@ -108,6 +108,9 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
     val preferences = _preferences.asStateFlow()
     private val _aiSettings = MutableStateFlow(JSONObject())
     val aiSettings = _aiSettings.asStateFlow()
+    private val _clientUpdate = MutableStateFlow(ClientUpdateState())
+    val clientUpdate = _clientUpdate.asStateFlow()
+    private var checkedClientUpdate = false
 
     // Cache survives recomposition but is scoped by session generation and
     // cleared whenever the account changes.
@@ -183,6 +186,7 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
                 refreshPreferences()
                 refreshAISettings()
                 _connection.value = Connection(ready = true)
+                checkForClientUpdate()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -208,6 +212,41 @@ internal class ForumViewModel(application: Application) : AndroidViewModel(appli
 
     suspend fun refreshPreferences() {
         _preferences.value = call("Preferences").getJSONObject("data")
+    }
+
+    fun checkForClientUpdate(manual: Boolean = false) {
+        val current = _clientUpdate.value
+        if (BuildConfig.FORUM_BASE_URL.isNotEmpty() || current.checking || current.available != null) return
+        if (!manual && checkedClientUpdate) return
+        checkedClientUpdate = true
+        _clientUpdate.value = ClientUpdateState(checking = true)
+        viewModelScope.launch {
+            try {
+                val response = request("CheckForClientUpdate") { client, id ->
+                    client.checkForClientUpdate(id, BuildConfig.VERSION_NAME)
+                }
+                val available = response.optJSONObject("data")?.let {
+                    ClientUpdate(it.getString("version"), it.getString("downloadUrl"))
+                }
+                _clientUpdate.value = ClientUpdateState(
+                    available = available,
+                    notice = "当前没有更新的稳定版本".takeIf { manual && available == null },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val notice = if ((error as? ForumException)?.code == "update_unavailable") {
+                    error.message
+                } else {
+                    "检查更新失败，请稍后重试"
+                }
+                _clientUpdate.value = ClientUpdateState(notice = notice.takeIf { manual })
+            }
+        }
+    }
+
+    fun dismissClientUpdate() {
+        _clientUpdate.value = ClientUpdateState()
     }
 
     fun saveNavOrder(order: List<String>) {

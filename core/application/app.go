@@ -32,36 +32,38 @@ type CredentialStore interface {
 // protocol-client factory. Core.Open is the production composition root. Local
 // is required; Credentials may be nil for session-only use.
 type Options struct {
-	Local        *local.Store
-	Credentials  CredentialStore
-	ForumFactory ForumFactory
-	AISecrets    AISecretStore
-	AIHistory    AIHistoryStore
-	AIMemory     AIMemoryStore
-	AIHTTPClient *http.Client
-	AIAllowLocal bool
+	Local         *local.Store
+	Credentials   CredentialStore
+	ForumFactory  ForumFactory
+	AISecrets     AISecretStore
+	AIHistory     AIHistoryStore
+	AIMemory      AIMemoryStore
+	AIHTTPClient  *http.Client
+	AIAllowLocal  bool
+	ReleaseSource ReleaseSource
 }
 
 // App coordinates shared forum use cases while keeping the protocol client,
 // local store and credential adapter private.
 type App struct {
-	forum        ForumClient
-	local        *local.Store
-	credentials  CredentialStore
-	aiSecrets    AISecretStore
-	aiHistory    AIHistoryStore
-	aiMemory     AIMemoryStore
+	forum         ForumClient
+	local         *local.Store
+	credentials   CredentialStore
+	aiSecrets     AISecretStore
+	aiHistory     AIHistoryStore
+	aiMemory      AIMemoryStore
 	aiClient      *aihttp.Client
+	releases      ReleaseSource
 	aiStructMu    sync.Mutex
 	aiStruct      *cachedStructure
 	aiActiveMu    sync.Mutex
 	aiActiveConvs map[string]int
 	mu            sync.RWMutex
-	historyMu    sync.Mutex
-	historyEpoch map[string]uint64
-	session      Credential
-	generation   uint64
-	collections  map[collectionKey]bool
+	historyMu     sync.Mutex
+	historyEpoch  map[string]uint64
+	session       Credential
+	generation    uint64
+	collections   map[collectionKey]bool
 }
 
 // New constructs an application facade without performing I/O.
@@ -79,6 +81,7 @@ func New(o Options) (*App, error) {
 		aiHistory:    o.AIHistory,
 		aiMemory:     o.AIMemory,
 		aiClient:     aihttp.NewClient(aihttp.ClientOptions{HTTPClient: o.AIHTTPClient, AllowLocal: o.AIAllowLocal}),
+		releases:     o.ReleaseSource,
 		historyEpoch: make(map[string]uint64),
 	}
 	client, err := o.ForumFactory(a.Token, func() bool { return a.local.Preferences().IPv6 })

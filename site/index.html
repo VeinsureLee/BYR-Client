@@ -6,21 +6,8 @@
   <title>BYR Client — 带 AI 问答的北邮人论坛客户端</title>
   <meta name="description" content="北邮人论坛第三方客户端：支持带着楼层与用户直接问 AI、只读论坛检索与联网搜索；共享纯 Go 核心，Android 为主力，附带 MyGo 桌面端。" />
   <link rel="icon" type="image/png" href="./assets/icon.png" />
+  <script src="./theme.js"></script>
   <link rel="stylesheet" href="./styles.css" />
-  <script>
-    (function () {
-      try {
-        var savedScheme = localStorage.getItem("byr_site_scheme");
-        var savedMode = localStorage.getItem("byr_site_mode");
-        var validSchemes = ["byr-blue", "pine", "plum", "nailong-yellow"];
-        if (savedScheme && validSchemes.indexOf(savedScheme) !== -1) {
-          document.documentElement.setAttribute("data-scheme", savedScheme);
-        }
-        var dark = savedMode === "dark" || (!savedMode && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-        document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
-      } catch (_) {}
-    })();
-  </script>
 </head>
 <body>
   <header class="topbar">
@@ -38,6 +25,7 @@
         <a href="#features">特性</a>
         <a href="#download">下载</a>
         <a href="#architecture">架构</a>
+        <a href="./sponsor/">赞助</a>
       </nav>
 
       <div class="topbar-actions">
@@ -470,6 +458,7 @@ go run ./tools/dev build android</code></pre>
         <span>BYR Client · 开源北邮人论坛客户端</span>
       </div>
       <div class="footer-links">
+        <a href="./sponsor/">赞助项目</a>
         <a href="https://github.com/VeinsureLee/BYR-Client" target="_blank" rel="noopener noreferrer">GitHub</a>
         <a href="https://github.com/VeinsureLee/BYR-Client/releases" target="_blank" rel="noopener noreferrer">Releases</a>
         <a href="https://github.com/VeinsureLee/BYR-Client/blob/main/docs/%E6%96%87%E6%A1%A3%E5%AF%BC%E8%88%AA.md" target="_blank" rel="noopener noreferrer">开发文档</a>

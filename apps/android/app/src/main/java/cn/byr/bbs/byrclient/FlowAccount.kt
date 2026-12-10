@@ -834,6 +834,7 @@ internal fun FlowAccounts(model: ForumViewModel, open: (Route) -> Unit) {
 internal fun FlowSettings(model: ForumViewModel, open: (Route) -> Unit = {}) {
     val preferences by model.preferences.collectAsState()
     val aiSettings by model.aiSettings.collectAsState()
+    val clientUpdate by model.clientUpdate.collectAsState()
     val epoch by model.sessionEpoch.collectAsState()
     val action = rememberFlowAction()
     val context = LocalContext.current
@@ -1029,6 +1030,24 @@ internal fun FlowSettings(model: ForumViewModel, open: (Route) -> Unit = {}) {
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("关于 BYR Client", style = MaterialTheme.typography.titleMedium)
+                Text("当前版本 ${BuildConfig.VERSION_NAME}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (BuildConfig.FORUM_BASE_URL.isEmpty()) {
+                    TextButton(
+                        onClick = { model.checkForClientUpdate(manual = true) },
+                        enabled = !clientUpdate.checking,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings-client-update"),
+                    ) {
+                        Text(
+                            if (clientUpdate.checking) "正在检查更新" else "检查客户端更新",
+                            Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Start,
+                        )
+                    }
+                    clientUpdate.notice?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
                 TextButton(
                     onClick = {
                         action.run {
